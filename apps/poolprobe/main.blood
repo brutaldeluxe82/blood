@@ -1,0 +1,27 @@
+namespace poolprobe
+extern service ProbeOut { fn sleep(seconds: u32) -> u32 = "sleep"; }
+
+fn run() -> u8 needs { std.tasks.Tasks, ProbeOut } {
+    let w: u64 = std.tasks.Tasks.width()
+    if w == 0u64 { return 10u8 }
+    let sum = scope {
+        let a = fork { 20u64 }
+        let b = fork { 22u64 }
+        a.join_ok() + b.join_ok()
+    }
+    if sum != 42u64 { return 11u8 }
+    let total = scope {
+        let t = fork { 5u64 }
+        t.join_ok()
+    }
+    if total != 5u64 { return 12u8 }
+    let _ = ProbeOut.sleep(12u32)
+    0u8
+}
+pub fn main() -> u8 {
+    provide { ProbeOut, std.tasks.PoolTasks } {
+        let rc: u8 = run()
+        if rc != 0u8 { let _ = ProbeOut.sleep(5u32 + rc.to_u32()) }
+        0u8
+    }
+}

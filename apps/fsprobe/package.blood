@@ -1,0 +1,11 @@
+Package {
+    name: "fsprobe"
+    version: "0.1.0"
+    src: "."
+    entry: "fsprobe.main"
+    ffi: Ffi {
+        symbols: [
+            "sleep",
+        ]
+    }
+}

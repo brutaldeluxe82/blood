@@ -1,0 +1,31 @@
+Package {
+    name: "deviceprobe"
+    version: "0.1.0"
+    src: "."
+    entry: "deviceprobe.main"
+    ffi: Ffi {
+        symbols: [
+            "sleep",
+            "hidInitializeVibrationDevices",
+            "hidGetVibrationDeviceInfo",
+            "hidSendVibrationValue",
+            "hidSendVibrationValues",
+            "hidSendVibrationGcErmCommand",
+            "hidPermitVibration",
+            "hidIsVibrationPermitted",
+            "hidGetNpadStyleSet",
+            "hidGetNpadDeviceType",
+            "hidGetNpadPowerInfoSingle",
+            "appletSetCpuBoostMode",
+            "appletCancelCpuBoostMode",
+            "appletGetOperationMode",
+            "appletGetExpectedMasterVolume",
+            "appletChangeMainAppletMasterVolume",
+            "psmInitialize",
+            "psmExit",
+            "psmGetBatteryChargePercentage",
+            "psmGetChargerType",
+            "psmIsBatteryChargingEnabled",
+        ]
+    }
+}

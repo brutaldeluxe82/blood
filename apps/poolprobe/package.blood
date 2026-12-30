@@ -1,0 +1,12 @@
+Package {
+    name: "poolprobe"
+    version: "0.1.0"
+    src: "."
+    caps: [.Scheduler]
+    entry: "poolprobe.main"
+    ffi: Ffi {
+        symbols: [
+            "sleep",
+        ]
+    }
+}

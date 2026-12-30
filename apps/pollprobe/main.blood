@@ -1,0 +1,36 @@
+namespace pollprobe
+extern service ProbeOut { fn sleep(seconds: u32) -> u32 = "sleep"; }
+extern service SwitchNet {
+    fn socketGetDefaultInitConfig() -> std.ffi.Ptr<u8> = "socketGetDefaultInitConfig";
+    fn socketInitialize(config: std.ffi.Ptr<u8>) -> u32 = "socketInitialize";
+    fn socketExit() = "socketExit";
+}
+fn run() -> u8 needs { std.sys.Net, std.sys.Poll, SwitchNet, ProbeOut } fails { std.sys.IoError } {
+    let cfg = SwitchNet.socketGetDefaultInitConfig()
+    if SwitchNet.socketInitialize(cfg) != 0u32 { return 10u8 }
+    defer SwitchNet.socketExit()
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port: u16 = std.sys.Net.local_port(listener)?
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register(mut poller, listener.borrow().raw_fd(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+    let out: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
+    let n0: u64 = std.sys.Poll.wait(mut poller, mut out, .Some { value: 10000000u64 })?
+    if n0 != 0u64 { return 11u8 }
+    let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move client)
+    let n1: u64 = std.sys.Poll.wait(mut poller, mut out, .Some { value: 1000000000u64 })?
+    if n1 == 0u64 || out[0].readable == false { return 12u8 }
+    let server: std.os.Fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move server)
+    let _ = ProbeOut.sleep(12u32)
+    0u8
+}
+pub fn main() -> u8 {
+    provide { ProbeOut, std.sys.Net.Live, std.sys.Poll.Live, SwitchNet } {
+        let rc: u8 = try { run()? } catch { _ => 99u8 }
+        if rc != 0u8 { let _ = ProbeOut.sleep(5u32 + rc.to_u32()) }
+        0u8
+    }
+}

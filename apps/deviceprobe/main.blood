@@ -1,0 +1,80 @@
+namespace deviceprobe
+
+extern service ProbeOut {
+    fn sleep(seconds: u32) -> u32 = "sleep";
+}
+
+fn run() -> u8 needs { ProbeOut } {
+    let mode = match std.sys.horizon_operation_mode() {
+        .Some(m) => m,
+        .None => return 10u8,
+    }
+    if mode > 1u32 { return 11u8 }
+    let style: u32 = std.sys.horizon_npad_style_set(std.sys.HORIZON_NPAD_HANDHELD)
+    let connected: bool = std.sys.horizon_npad_connected(std.sys.HORIZON_NPAD_HANDHELD)
+    let _ = std.sys.horizon_npad_device_type(std.sys.HORIZON_NPAD_PLAYER1)
+    let power = std.sys.horizon_npad_power(std.sys.HORIZON_NPAD_HANDHELD)
+    if power.battery_level > 4u32 { return 12u8 }
+    if std.sys.horizon_cpu_boost(std.sys.HORIZON_CPU_BOOST_FAST_LOAD) != 0u32 { return 13u8 }
+    if std.sys.horizon_cancel_cpu_boost() != 0u32 { return 14u8 }
+    let volt = match std.sys.horizon_master_volume() {
+        .Some(v) => v,
+        .None => return 15u8,
+    }
+    if volt.0 < 0.0f32 || volt.0 > 1.0f32 || volt.1 < 0.0f32 || volt.1 > 1.0f32 { return 16u8 }
+    let pct = match std.sys.horizon_battery_percent() {
+        .Some(p) => p,
+        .None => return 17u8,
+    }
+    if pct > 100u32 { return 18u8 }
+    let charger = match std.sys.horizon_battery_charger_type() {
+        .Some(c) => c,
+        .None => return 24u8,
+    }
+    if charger > 3u32 { return 25u8 }
+    let _charging = match std.sys.horizon_battery_charging_enabled() {
+        .Some(c) => c,
+        .None => return 26u8,
+    }
+    if std.sys.horizon_permit_vibration(true) != 0u32 { return 19u8 }
+    let permitted: bool = match std.sys.horizon_vibration_permitted() {
+        .Some(v) => v,
+        .None => return 20u8,
+    }
+    if !permitted { return 20u8 }
+    let handles = std.sys.HorizonVibrationHandles {
+        items: [std.sys.HorizonVibrationHandle { raw: 0u32 }; 2],
+    }
+    let init_rc: u32 = std.sys.horizon_vibration_init(mut handles, std.sys.HORIZON_NPAD_HANDHELD, std.sys.HORIZON_NPAD_STYLE_HANDHELD, 2i32)
+    if init_rc == 0u32 {
+        let info = match std.sys.horizon_vibration_info(handles.items[0]) {
+            .Some(i) => i,
+            .None => return 21u8,
+        }
+        if info.device_type > 2u32 || info.position > 2u32 { return 22u8 }
+        let values = std.sys.HorizonVibrationValues {
+            items: [
+                std.sys.HorizonVibrationValue { amp_low: 0.4f32, freq_low: 160.0f32, amp_high: 0.2f32, freq_high: 320.0f32 },
+                std.sys.HorizonVibrationValue { amp_low: 0.4f32, freq_low: 160.0f32, amp_high: 0.2f32, freq_high: 320.0f32 },
+            ],
+        }
+        let _ = std.sys.horizon_vibration_send_one(handles.items[0], values.items[0])
+        let _ = std.sys.horizon_vibration_send(mut handles, mut values, 2i32)
+        let _ = std.sys.horizon_vibration_gc_command(handles.items[0], std.sys.HORIZON_VIBRATION_GC_STOP)
+    } else {
+        // No rumble hardware in handheld mode is a valid runtime outcome; exercise the API path only.
+        if style == 0u32 && connected { return 23u8 }
+    }
+    let _ = ProbeOut.sleep(12u32)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ProbeOut } {
+        let rc: u8 = run()
+        if rc != 0u8 {
+            let _ = ProbeOut.sleep(5u32 + rc.to_u32())
+        }
+        0u8
+    }
+}

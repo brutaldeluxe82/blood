@@ -1,0 +1,15 @@
+Package {
+    name: "netprobe"
+    version: "0.1.0"
+    src: "."
+    caps: [.Net]
+    entry: "netprobe.main"
+    ffi: Ffi {
+        symbols: [
+            "sleep",
+            "socketGetDefaultInitConfig",
+            "socketInitialize",
+            "socketExit",
+        ]
+    }
+}

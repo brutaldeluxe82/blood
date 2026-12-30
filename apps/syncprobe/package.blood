@@ -1,0 +1,12 @@
+Package {
+    name: "syncprobe"
+    version: "0.1.0"
+    src: "."
+    caps: [.Scheduler]
+    entry: "syncprobe.main"
+    ffi: Ffi {
+        symbols: [
+            "sleep",
+        ]
+    }
+}

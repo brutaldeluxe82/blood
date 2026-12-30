@@ -1,0 +1,11 @@
+Package {
+    name: "threadprobe"
+    version: "0.1.0"
+    src: "."
+    entry: "threadprobe.main"
+    ffi: Ffi {
+        symbols: [
+            "sleep",
+        ]
+    }
+}

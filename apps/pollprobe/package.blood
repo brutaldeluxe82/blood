@@ -1,0 +1,10 @@
+Package {
+    name: "pollprobe"
+    version: "0.1.0"
+    src: "."
+    caps: [.Net]
+    entry: "pollprobe.main"
+    ffi: Ffi {
+        symbols: ["sleep", "socketGetDefaultInitConfig", "socketInitialize", "socketExit"]
+    }
+}
