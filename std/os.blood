@@ -2,22 +2,23 @@
 /// and `Errno`. Callers declare `needs { std.os.Libc }`; production code wires `provide { std.os.Libc }`,
 /// and tests wire a fake layer so they stay pure, deterministic and cacheable.
 ///
-/// `std.os.linux()` returns `true` on Linux and `false` on macOS, Windows and WASM. Use
-/// [[std.os.target]] to distinguish all four. The interpreter answers for its host and a native
+/// `std.os.linux()` returns `true` on Linux and `false` on macOS, Windows, WASM and Horizon. Use
+/// [[std.os.target]] to distinguish all five. The interpreter answers for its host and a native
 /// build for its target, so OS constants and C layouts follow the binary and `std` hashes the
 /// same across targets.
 namespace std;
 
 pub fn std.os.linux() -> bool = @intrinsic("target_linux");
 
-/// The operating system this build targets. Variant tag order (`0..=3`) matches
-/// `@target(os = ...)` mask bits (`0..=3`) and `std.os.target_os()`.
+/// The operating system this build targets. Variant tag order (`0..=4`) matches
+/// `@target(os = ...)` mask bits (`0..=4`) and `std.os.target_os()`.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum std.os.Os {
     Linux,
     MacOs,
     Windows,
     Wasm,
+    Horizon,
 }
 
 /// Which OS this build targets as a typed `std.os.Os`. Lowered directly to `BirOp.TargetOs`
@@ -25,18 +26,20 @@ pub enum std.os.Os {
 /// and `std.os.target() == .Windows` before `@target(os = ...)` reachability checks.
 pub fn std.os.target() -> std.os.Os = @intrinsic("target_os_enum");
 
-/// Which OS this build targets as a raw tag: `0` Linux, `1` macOS, `2` Windows, `3` WASM.
-/// Prefer `std.os.target()` for typed checks; lowered directly to `BirOp.TargetOs` so `Emit`'s
-/// `prune_target_blocks` also folds `std.os.target_os() == 1u8` (and `!= 1u8`) before
-/// `@target(os: ...)` reachability checks.
+/// Which OS this build targets as a raw tag: `0` Linux, `1` macOS, `2` Windows, `3` WASM,
+/// `4` Horizon. Prefer `std.os.target()` for typed checks; lowered directly to `BirOp.TargetOs`
+/// so `Emit`'s `prune_target_blocks` also folds `std.os.target_os() == 1u8` (and `!= 1u8`)
+/// before `@target(os: ...)` reachability checks.
 pub fn std.os.target_os() -> u8 = @intrinsic("target_os");
 
-/// Maps a raw `std.os.target_os()` tag (`0` Linux, `1` macOS, `2` Windows, else WASM) to `std.os.Os`.
+/// Maps a raw `std.os.target_os()` tag (`0` Linux, `1` macOS, `2` Windows, `3` WASM,
+/// `4` Horizon; other tags fall back to WASM) to `std.os.Os`.
 priv fn os_from_tag(tag: u8) -> std.os.Os {
     match tag {
         0u8 => std.os.Os.Linux,
         1u8 => std.os.Os.MacOs,
         2u8 => std.os.Os.Windows,
+        4u8 => std.os.Os.Horizon,
         _ => std.os.Os.Wasm,
     }
 }
@@ -80,20 +83,23 @@ pub fn std.os.os_names(os: std.os.Os) -> std.os.OsNames {
         .Wasm => std.os.OsNames {
             exe_suffix: "", test_bin_suffix: ".bin", dll_prefix: "lib", dll_suffix: ".so", null_device: "/dev/null",
         },
+        .Horizon => std.os.OsNames {
+            exe_suffix: ".nro", test_bin_suffix: ".nro", dll_prefix: "", dll_suffix: ".nro", null_device: "/dev/null",
+        },
     }
 }
 
-/// Executable file suffix for the target OS (`".exe"` on Windows, `""` elsewhere).
+/// Executable file suffix for the target OS (`".exe"` on Windows, `".nro"` on Horizon, `""` elsewhere).
 pub const std.os.EXE_SUFFIX: str = std.os.os_names(std.os.target()).exe_suffix;
 
-/// Test harness binary suffix for the target OS (`".exe"` on Windows, `".bin"` elsewhere).
+/// Test harness binary suffix for the target OS (`".exe"` on Windows, `".nro"` on Horizon, `".bin"` elsewhere).
 pub const std.os.TEST_BIN_SUFFIX: str = std.os.os_names(std.os.target()).test_bin_suffix;
 
-/// Dynamic library filename prefix for the target OS (`""` on Windows, `"lib"` elsewhere).
+/// Dynamic library filename prefix for the target OS (`""` on Windows and Horizon, `"lib"` elsewhere).
 pub const std.os.DLL_PREFIX: str = std.os.os_names(std.os.target()).dll_prefix;
 
 /// Dynamic library filename suffix for the target OS (`".dll"` on Windows, `".dylib"` on macOS,
-/// `".so"` elsewhere).
+/// `".nro"` on Horizon, `".so"` elsewhere).
 pub const std.os.DLL_SUFFIX: str = std.os.os_names(std.os.target()).dll_suffix;
 
 /// Null device path for the target OS (`"NUL"` on Windows, `"/dev/null"` elsewhere).
@@ -283,19 +289,19 @@ pub struct std.os.Kevent64 {
 pub shareable extern service std.os.Libc {
     fn open(path: str, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
     fn open_cstr(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
     /// `fcntl` with a pointer argument (`F_GETPATH` fills a `PATH_MAX` buffer with the kernel's
     /// path): the variadic declaration above is `i32`-shaped, and a buffer address is not. C's
     /// `int fcntl(int, int, ...)` is variadic on every target, so this one is too: Darwin arm64
     /// passes variadic arguments on the stack, so both bindings must mark the argument variadic.
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn fcntl_ptr(fd: i32, cmd: i32, ...arg: u64) -> i32 fails { std.os.Errno } = "fcntl";
     fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
     fn pread(fd: i32, mut buf: [u8], offset: i64) -> i64 fails { std.os.Errno } = "pread";
     fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
     fn writev(fd: i32, iov: [[u8]]) -> i64 fails { std.os.Errno } = "writev";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat";
     fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync";
     /// Takes the advisory lock `operation` (`LOCK_*`) on the file open as `fd`, holding it
@@ -309,31 +315,31 @@ pub shareable extern service std.os.Libc {
     fn unlink_cstr(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "unlink";
     fn rename(from: str, to: str) -> i32 fails { std.os.Errno } = "rename";
     fn rename_cstr(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 fails { std.os.Errno } = "rename";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn socket(domain: i32, ty: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn connect(fd: i32, addr: std.os.SockAddrIn, len: u32) -> i32 fails { std.os.Errno } = "connect";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn setsockopt(fd: i32, level: i32, name: i32, value: std.os.SockOpt, len: u32) -> i32 fails { std.os.Errno } = "setsockopt";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn getsockopt(fd: i32, level: i32, name: i32, mut value: std.os.SockValue, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getsockopt";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn ioctl(fd: i32, request: u64, ...mut value: std.os.SockValue) -> i32 fails { std.os.Errno } = "ioctl";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn poll(mut fds: std.os.PollBatch, nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn bind(fd: i32, addr: std.os.SockAddrIn, len: u32) -> i32 fails { std.os.Errno } = "bind";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn accept(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "accept";
     /// Ends our side of stream socket `fd` (`how` 1, `std.os.SHUT_WR`): the peer reads what is
     /// queued, then a clean end of file.
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn shutdown(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "shutdown";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn getsockname(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getsockname";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon")
     fn getpeername(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getpeername";
 }
 

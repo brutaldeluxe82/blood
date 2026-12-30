@@ -7,7 +7,8 @@
 namespace std.rt;
 
 /// `CLOCK_REALTIME`, whose reading is wall-clock nanoseconds since the Unix epoch.
-pub const std.rt.CLOCK_REALTIME: i32 = 0;
+/// Newlib (Horizon) numbers it 1; Linux and Darwin use 0.
+pub const std.rt.CLOCK_REALTIME: i32 = if std.os.target() is .Horizon { 1 } else { 0 };
 
 /// `CLOCK_MONOTONIC`, whose reading only moves forward and never jumps when the host's clock is
 /// set.

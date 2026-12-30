@@ -1,0 +1,292 @@
+/// Nintendo Switch (Horizon) platform services beyond the POSIX surface: controller rumble,
+/// controller power/connection state, applet CPU boost and operation mode, console battery, and
+/// master volume. Every function is safe to reference on other targets and answers `None`,
+/// `false`, or `ENOSYS` there; hardware calls run only on `.Horizon`.
+namespace std.sys
+
+/// libnx `HidNpadIdType` values used by the helpers below.
+pub const std.sys.HORIZON_NPAD_PLAYER1: u32 = 0;
+pub const std.sys.HORIZON_NPAD_HANDHELD: u32 = 0x20;
+
+/// libnx `HidNpadStyleTag` bits.
+pub const std.sys.HORIZON_NPAD_STYLE_FULL_KEY: u32 = 1;
+pub const std.sys.HORIZON_NPAD_STYLE_HANDHELD: u32 = 2;
+pub const std.sys.HORIZON_NPAD_STYLE_JOY_DUAL: u32 = 4;
+pub const std.sys.HORIZON_NPAD_STYLE_GC: u32 = 32;
+
+/// libnx `ApmCpuBoostMode` values accepted by [[std.sys.horizon_cpu_boost]].
+pub const std.sys.HORIZON_CPU_BOOST_NORMAL: u32 = 0;
+pub const std.sys.HORIZON_CPU_BOOST_FAST_LOAD: u32 = 1;
+pub const std.sys.HORIZON_CPU_BOOST_TYPE2: u32 = 2;
+
+/// libnx `HidVibrationGcErmCommand` values for [[std.sys.horizon_vibration_gc_command]].
+pub const std.sys.HORIZON_VIBRATION_GC_STOP: u32 = 0;
+pub const std.sys.HORIZON_VIBRATION_GC_START: u32 = 1;
+pub const std.sys.HORIZON_VIBRATION_GC_STOP_HARD: u32 = 2;
+
+/// libnx `PsmChargerType` values returned by [[std.sys.horizon_battery_charger_type]].
+pub const std.sys.HORIZON_CHARGER_UNCONNECTED: u32 = 0;
+pub const std.sys.HORIZON_CHARGER_ENOUGH_POWER: u32 = 1;
+pub const std.sys.HORIZON_CHARGER_LOW_POWER: u32 = 2;
+pub const std.sys.HORIZON_CHARGER_NOT_SUPPORTED: u32 = 3;
+
+/// libnx `HidVibrationDeviceHandle` (4-byte union). Init fills it; callers pass it back verbatim.
+@derive(Copy)
+@repr(C)
+pub struct std.sys.HorizonVibrationHandle {
+    pub raw: u32,
+}
+
+/// Two handles, the maximum libnx `hidInitializeVibrationDevices` returns for one style.
+@derive(Copy)
+@repr(C)
+pub struct std.sys.HorizonVibrationHandles {
+    pub items: [std.sys.HorizonVibrationHandle; 2],
+}
+
+/// libnx `HidVibrationValue`: amplitudes are 0.0–1.0, frequencies in Hz.
+@derive(Copy)
+@repr(C)
+pub struct std.sys.HorizonVibrationValue {
+    pub amp_low: f32,
+    pub freq_low: f32,
+    pub amp_high: f32,
+    pub freq_high: f32,
+}
+
+/// Two values paired with [[std.sys.HorizonVibrationHandles]].
+@derive(Copy)
+@repr(C)
+pub struct std.sys.HorizonVibrationValues {
+    pub items: [std.sys.HorizonVibrationValue; 2],
+}
+
+/// libnx `HidVibrationDeviceInfo`.
+@derive(Copy)
+@repr(C)
+pub struct std.sys.HorizonVibrationInfo {
+    pub device_type: u32,
+    pub position: u32,
+}
+
+/// libnx `HidPowerInfo` (12 bytes): a controller's power/charging state and battery level 0–4.
+@derive(Copy)
+@repr(C)
+pub struct std.sys.HorizonControllerPower {
+    pub is_powered: u8,
+    pub is_charging: u8,
+    pub reserved: [u8; 6],
+    pub battery_level: u32,
+}
+
+/// libnx `HidVibrationDeviceType` values reported in [[std.sys.HorizonVibrationInfo]].
+pub const std.sys.HORIZON_VIBRATION_TYPE_UNKNOWN: u32 = 0;
+pub const std.sys.HORIZON_VIBRATION_TYPE_LINEAR: u32 = 1;
+pub const std.sys.HORIZON_VIBRATION_TYPE_GC_ERM: u32 = 2;
+
+/// libnx `AppletOperationMode` values: `0` handheld, `1` console/docked.
+pub fn std.sys.horizon_operation_mode() -> Option<u32> {
+    if !(std.os.target() is .Horizon) { return Option.None };
+    Option.Some { value: provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.appletGetOperationMode() } }
+}
+
+@target(os: "horizon")
+priv shareable extern service std.sys.HorizonDeviceSys {
+    fn hidInitializeVibrationDevices(mut handles: std.sys.HorizonVibrationHandles, total_handles: i32, npad_id: u32, style: u32) -> u32 = "hidInitializeVibrationDevices";
+    fn hidGetVibrationDeviceInfo(handle_raw: u32, mut info: std.sys.HorizonVibrationInfo) -> u32 = "hidGetVibrationDeviceInfo";
+    fn hidSendVibrationValue(handle_raw: u32, mut value: std.sys.HorizonVibrationValue) -> u32 = "hidSendVibrationValue";
+    fn hidSendVibrationValues(mut handles: std.sys.HorizonVibrationHandles, mut values: std.sys.HorizonVibrationValues, count: i32) -> u32 = "hidSendVibrationValues";
+    fn hidSendVibrationGcErmCommand(handle_raw: u32, cmd: u32) -> u32 = "hidSendVibrationGcErmCommand";
+    fn hidPermitVibration(flag: bool) -> u32 = "hidPermitVibration";
+    fn hidIsVibrationPermitted(mut flag: bool) -> u32 = "hidIsVibrationPermitted";
+    fn hidGetNpadStyleSet(npad_id: u32) -> u32 = "hidGetNpadStyleSet";
+    fn hidGetNpadDeviceType(npad_id: u32) -> u32 = "hidGetNpadDeviceType";
+    fn hidGetNpadPowerInfoSingle(npad_id: u32, mut info: std.sys.HorizonControllerPower) = "hidGetNpadPowerInfoSingle";
+    fn appletSetCpuBoostMode(mode: u32) -> u32 = "appletSetCpuBoostMode";
+    fn appletCancelCpuBoostMode() -> u32 = "appletCancelCpuBoostMode";
+    fn appletGetOperationMode() -> u32 = "appletGetOperationMode";
+    fn appletGetExpectedMasterVolume(mut main_volume: f32, mut library_volume: f32) -> u32 = "appletGetExpectedMasterVolume";
+    fn appletChangeMainAppletMasterVolume(volume: f32, unk: u64) -> u32 = "appletChangeMainAppletMasterVolume";
+    fn psmInitialize() -> u32 = "psmInitialize";
+    fn psmExit() = "psmExit";
+    fn psmGetBatteryChargePercentage(mut out: u32) -> u32 = "psmGetBatteryChargePercentage";
+    fn psmGetChargerType(mut out: u32) -> u32 = "psmGetChargerType";
+    fn psmIsBatteryChargingEnabled(mut out: bool) -> u32 = "psmIsBatteryChargingEnabled";
+}
+
+/// Initializes up to `total_handles` (1 or 2) vibration device handles for `npad_id` and `style`.
+/// Returns the libnx Result code (`0` on success); handles are left zeroed for an unsupported style.
+pub fn std.sys.horizon_vibration_init(
+    mut handles: std.sys.HorizonVibrationHandles,
+    npad_id: u32,
+    style: u32,
+    total_handles: i32,
+) -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.hidInitializeVibrationDevices(mut handles, total_handles, npad_id, style)
+    }
+}
+
+/// Queries a handle's device type and left/right position.
+pub fn std.sys.horizon_vibration_info(handle: std.sys.HorizonVibrationHandle) -> Option<std.sys.HorizonVibrationInfo> {
+    if !(std.os.target() is .Horizon) { return Option.None };
+    let info: std.sys.HorizonVibrationInfo = std.sys.HorizonVibrationInfo { device_type: 0u32, position: 0u32 }
+    let rc: u32 = provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.hidGetVibrationDeviceInfo(handle.raw, mut info)
+    }
+    if rc == 0u32 { Option.Some { value: info } } else { Option.None }
+}
+
+/// Sends one vibration value to one handle. Stop rumble by sending all-zero amplitudes.
+pub fn std.sys.horizon_vibration_send_one(handle: std.sys.HorizonVibrationHandle, value: std.sys.HorizonVibrationValue) -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    let v: std.sys.HorizonVibrationValue = value
+    provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.hidSendVibrationValue(handle.raw, mut v)
+    }
+}
+
+/// Sends `count` handle/value pairs in one call.
+pub fn std.sys.horizon_vibration_send(
+    mut handles: std.sys.HorizonVibrationHandles,
+    mut values: std.sys.HorizonVibrationValues,
+    count: i32,
+) -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.hidSendVibrationValues(mut handles, mut values, count)
+    }
+}
+
+/// Sends a GameCube ERM vibration command (`HORIZON_VIBRATION_GC_*`) to its handle.
+pub fn std.sys.horizon_vibration_gc_command(handle: std.sys.HorizonVibrationHandle, cmd: u32) -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.hidSendVibrationGcErmCommand(handle.raw, cmd)
+    }
+}
+
+/// Sets the system vibration permission (`hidPermitVibration`).
+pub fn std.sys.horizon_permit_vibration(flag: bool) -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.hidPermitVibration(flag) }
+}
+
+/// Reads the system vibration permission.
+pub fn std.sys.horizon_vibration_permitted() -> Option<bool> {
+    if !(std.os.target() is .Horizon) { return Option.None };
+    let flag: bool = false
+    let rc: u32 = provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.hidIsVibrationPermitted(mut flag)
+    }
+    if rc == 0u32 { Option.Some { value: flag } } else { Option.None }
+}
+
+/// The libnx style bit set currently reported for `npad_id` (`0` when disconnected).
+pub fn std.sys.horizon_npad_style_set(npad_id: u32) -> u32 {
+    if !(std.os.target() is .Horizon) { return 0u32 };
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.hidGetNpadStyleSet(npad_id) }
+}
+
+/// Whether `npad_id` currently has a connected controller style.
+pub fn std.sys.horizon_npad_connected(npad_id: u32) -> bool {
+    std.sys.horizon_npad_style_set(npad_id) != 0u32
+}
+
+/// The libnx `HidDeviceType` reported for `npad_id`.
+pub fn std.sys.horizon_npad_device_type(npad_id: u32) -> u32 {
+    if !(std.os.target() is .Horizon) { return 0u32 };
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.hidGetNpadDeviceType(npad_id) }
+}
+
+/// Controller power/charging state and battery level (`0`–`4`).
+pub fn std.sys.horizon_npad_power(npad_id: u32) -> std.sys.HorizonControllerPower {
+    let info: std.sys.HorizonControllerPower = std.sys.HorizonControllerPower {
+        is_powered: 0u8,
+        is_charging: 0u8,
+        reserved: [0u8; 6],
+        battery_level: 0u32,
+    }
+    if std.os.target() is .Horizon {
+        provide { std.sys.HorizonDeviceSys } {
+            std.sys.HorizonDeviceSys.hidGetNpadPowerInfoSingle(npad_id, mut info)
+        }
+    };
+    info
+}
+
+/// Sets the applet CPU boost mode (`HORIZON_CPU_BOOST_*`); returns the libnx Result code.
+pub fn std.sys.horizon_cpu_boost(mode: u32) -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.appletSetCpuBoostMode(mode) }
+}
+
+/// Cancels an active CPU boost mode (`appletCancelCpuBoostMode`, firmware 10.0.0+).
+pub fn std.sys.horizon_cancel_cpu_boost() -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.appletCancelCpuBoostMode() }
+}
+
+/// Reads the applet main and library master volumes (0.0–1.0).
+pub fn std.sys.horizon_master_volume() -> Option<(f32, f32)> {
+    if !(std.os.target() is .Horizon) { return Option.None };
+    let main_volume: f32 = 0.0f32
+    let library_volume: f32 = 0.0f32
+    let rc: u32 = provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.appletGetExpectedMasterVolume(mut main_volume, mut library_volume)
+    }
+    if rc == 0u32 {
+        Option.Some { value: (main_volume, library_volume) }
+    } else {
+        Option.None
+    }
+}
+
+/// Changes the applet main master volume (0.0–1.0).
+pub fn std.sys.horizon_set_main_volume(volume: f32) -> u32 {
+    if !(std.os.target() is .Horizon) { return std.os.ENOSYS.to_u32() };
+    provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.appletChangeMainAppletMasterVolume(volume, 0u64)
+    }
+}
+
+/// Reads the console battery percentage via the `psm` service, initializing and exiting a short
+/// session around the query. `None` when unavailable or on another target.
+pub fn std.sys.horizon_battery_percent() -> Option<u32> {
+    if !(std.os.target() is .Horizon) { return Option.None };
+    let init_rc: u32 = provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.psmInitialize() }
+    if init_rc != 0u32 { return Option.None };
+    let percent: u32 = 0u32
+    let rc: u32 = provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.psmGetBatteryChargePercentage(mut percent)
+    }
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.psmExit() };
+    if rc == 0u32 { Option.Some { value: percent } } else { Option.None }
+}
+
+/// Reads the connected charger type (`HORIZON_CHARGER_*`) via a short `psm` session.
+pub fn std.sys.horizon_battery_charger_type() -> Option<u32> {
+    if !(std.os.target() is .Horizon) { return Option.None };
+    let init_rc: u32 = provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.psmInitialize() }
+    if init_rc != 0u32 { return Option.None };
+    let kind: u32 = 0u32
+    let rc: u32 = provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.psmGetChargerType(mut kind)
+    }
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.psmExit() };
+    if rc == 0u32 { Option.Some { value: kind } } else { Option.None }
+}
+
+/// Whether battery charging is enabled (`psmIsBatteryChargingEnabled`) via a short `psm` session.
+pub fn std.sys.horizon_battery_charging_enabled() -> Option<bool> {
+    if !(std.os.target() is .Horizon) { return Option.None };
+    let init_rc: u32 = provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.psmInitialize() }
+    if init_rc != 0u32 { return Option.None };
+    let enabled: bool = false
+    let rc: u32 = provide { std.sys.HorizonDeviceSys } {
+        std.sys.HorizonDeviceSys.psmIsBatteryChargingEnabled(mut enabled)
+    }
+    provide { std.sys.HorizonDeviceSys } { std.sys.HorizonDeviceSys.psmExit() };
+    if rc == 0u32 { Option.Some { value: enabled } } else { Option.None }
+}

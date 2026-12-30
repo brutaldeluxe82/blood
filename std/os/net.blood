@@ -10,10 +10,10 @@
 namespace std.os;
 
 priv fn sockaddr_in_of(os: std.os.Os, port: u16, addr: u32) -> std.os.SockAddrIn {
-    let darwin: bool = os is .MacOs
+    let bsd: bool = os is .MacOs || os is .Horizon
     std.os.SockAddrIn {
-        len: if darwin { 16 } else { 2 },
-        family: if darwin { 2 } else { 0 },
+        len: if bsd { 16 } else { 2 },
+        family: if bsd { 2 } else { 0 },
         port,
         addr,
         zero: [0; 120],
@@ -28,6 +28,7 @@ pub fn std.os.sockaddr_in_for(os: u8, port: u16, addr: u32) -> std.os.SockAddrIn
         0u8 => std.os.Os.Linux,
         1u8 => std.os.Os.MacOs,
         2u8 => std.os.Os.Windows,
+        4u8 => std.os.Os.Horizon,
         _ => std.os.Os.Wasm,
     }
     sockaddr_in_of(target, port, addr)
@@ -43,16 +44,17 @@ priv fn os_from_code(os: u8) -> std.os.Os {
         0u8 => std.os.Os.Linux,
         1u8 => std.os.Os.MacOs,
         2u8 => std.os.Os.Windows,
+        4u8 => std.os.Os.Horizon,
         _ => std.os.Os.Wasm,
     }
 }
 
 priv fn sockaddr_in6_of(os: std.os.Os, port: u16, addr: [u8; 16], scope_id: u32) -> std.os.SockAddrIn {
-    let darwin: bool = os is .MacOs
+    let bsd: bool = os is .MacOs || os is .Horizon
     let af: i32 = net_consts_for_os(os).af_inet6
     let sa: std.os.SockAddrIn = std.os.SockAddrIn {
-        len: if darwin { std.sys.SOCKADDR_IN6_LEN.to_u8() } else { (af & 0xff).to_u8() },
-        family: if darwin { (af & 0xff).to_u8() } else { ((af >> 8) & 0xff).to_u8() },
+        len: if bsd { std.sys.SOCKADDR_IN6_LEN.to_u8() } else { (af & 0xff).to_u8() },
+        family: if bsd { (af & 0xff).to_u8() } else { ((af >> 8) & 0xff).to_u8() },
         port,
         addr: 0u32,
         zero: [0u8; 120],
@@ -80,7 +82,7 @@ pub fn std.os.sockaddr_in6(port: u16, addr: [u8; 16], scope_id: u32) -> std.os.S
 }
 
 priv fn sockaddr_family_of(os: std.os.Os, peer: std.os.SockAddrIn) -> i32 {
-    if os is .MacOs {
+    if os is .MacOs || os is .Horizon {
         peer.family.to_i32()
     } else {
         (peer.len.to_u32() | (peer.family.to_u32() << 8u32)).to_i32()
@@ -192,7 +194,7 @@ priv struct NetConsts {
 priv fn net_consts_for_os(os: std.os.Os) -> NetConsts {
     let linux: bool = os is .Linux
     NetConsts {
-        af_inet6: match os { .Windows => 23, .Linux => 10, .MacOs | .Wasm => 30 },
+        af_inet6: match os { .Windows => 23, .Linux => 10, .MacOs | .Wasm => 30, .Horizon => 28 },
         sol_socket: if linux { 1 } else { 65535 },
         so_reuseaddr: if linux { 2 } else { 4 },
         so_broadcast: if linux { 6 } else { 32 },
@@ -222,7 +224,7 @@ pub const std.os.SO_REUSEADDR: i32 = net_consts_for_os(std.os.target()).so_reuse
 pub const std.os.SO_BROADCAST: i32 = net_consts_for_os(std.os.target()).so_broadcast;
 /// Windows only (`((int)(~SO_REUSEADDR))` = `-5`): prevents active port hijacking on listeners.
 pub const std.os.SO_EXCLUSIVEADDRUSE: i32 = -5;
-pub const std.os.SO_REUSEPORT: i32 = match std.os.target() { .Linux => 15, .MacOs => 512, .Windows | .Wasm => 0 };
+pub const std.os.SO_REUSEPORT: i32 = match std.os.target() { .Linux => 15, .MacOs | .Horizon => 512, .Windows | .Wasm => 0 };
 /// The `errno` (or Winsock error on Windows) a failed non-blocking `connect` left for `SO_ERROR`.
 pub const std.os.SO_ERROR: i32 = net_consts_for_os(std.os.target()).so_error;
 /// Darwin only: suppresses `SIGPIPE` per socket; Linux passes `std.os.MSG_NOSIGNAL` on `send`.
@@ -235,21 +237,21 @@ pub const std.os.MSG_NOSIGNAL: i32 = if std.os.linux() { 16384 } else { 0 };
 /// partial segment (`0x8000`); `0` on Darwin and Windows.
 pub const std.os.MSG_MORE: i32 = if std.os.linux() { 32768 } else { 0 };
 /// Per-call non-blocking flag (`MSG_DONTWAIT`): `0x40` on Linux, `0x80` on Darwin, `0` elsewhere.
-priv const std.NET_MSG_DONTWAIT: i32 = match std.os.target() { .Linux => 64i32, .MacOs => 128i32, .Windows | .Wasm => 0i32 };
+priv const std.NET_MSG_DONTWAIT: i32 = match std.os.target() { .Linux => 64i32, .MacOs | .Horizon => 128i32, .Windows | .Wasm => 0i32 };
 /// Darwin's `KERNEL_PRIVATE` `MSG_NBIO` bit; its `send` ignores `MSG_DONTWAIT` and heeds only this flag.
 priv const std.NET_DARWIN_MSG_NBIO: i32 = 0x20000
 /// [[std.NET_MSG_DONTWAIT]] for a send (adds [[std.NET_DARWIN_MSG_NBIO]] on Darwin).
 priv const std.NET_SEND_DONTWAIT: i32 = if std.os.target() is .MacOs { std.NET_MSG_DONTWAIT | std.NET_DARWIN_MSG_NBIO } else { std.NET_MSG_DONTWAIT }
 /// `SO_RCVTIMEO` (`20` Linux, `0x1006` Darwin/Windows, `0` WASM).
-priv const std.NET_SO_RCVTIMEO: i32 = match std.os.target() { .Linux => 20i32, .MacOs | .Windows => 4102i32, .Wasm => 0i32 };
+priv const std.NET_SO_RCVTIMEO: i32 = match std.os.target() { .Linux => 20i32, .MacOs | .Windows | .Horizon => 4102i32, .Wasm => 0i32 };
 /// `SO_SNDTIMEO` (`21` Linux, `0x1005` Darwin/Windows, `0` WASM).
-priv const std.NET_SO_SNDTIMEO: i32 = match std.os.target() { .Linux => 21i32, .MacOs | .Windows => 4101i32, .Wasm => 0i32 };
+priv const std.NET_SO_SNDTIMEO: i32 = match std.os.target() { .Linux => 21i32, .MacOs | .Windows | .Horizon => 4101i32, .Wasm => 0i32 };
 /// `SO_ACCEPTCONN` (`30` Linux, `0x0002` Windows, `0` Darwin/WASM).
-priv const std.NET_SO_ACCEPTCONN: i32 = match std.os.target() { .Linux => 30i32, .Windows => 2i32, .MacOs | .Wasm => 0i32 };
+priv const std.NET_SO_ACCEPTCONN: i32 = match std.os.target() { .Linux => 30i32, .Windows | .Horizon => 2i32, .MacOs | .Wasm => 0i32 };
 /// Darwin `TCPS_LISTEN` state byte from `<netinet/tcp_fsm.h>`.
 priv const NET_DARWIN_TCPS_LISTEN: i32 = 1
 /// `SO_TYPE` (`3` Linux, `0x1008` Darwin/Windows, `0` WASM).
-priv const std.NET_SO_TYPE: i32 = match std.os.target() { .Linux => 3i32, .MacOs | .Windows => 4104i32, .Wasm => 0i32 };
+priv const std.NET_SO_TYPE: i32 = match std.os.target() { .Linux => 3i32, .MacOs | .Windows | .Horizon => 4104i32, .Wasm => 0i32 };
 
 /// Reads the socket's timeout option `opt` (`NET_SO_SNDTIMEO` or `NET_SO_RCVTIMEO`) through `getsockopt` and
 /// answers the monotonic instant it expires at, or `Option.None` on Windows or WASM, a negative
@@ -257,7 +259,7 @@ priv const std.NET_SO_TYPE: i32 = match std.os.target() { .Linux => 3i32, .MacOs
 /// (`0.0`) timeout. Unexpected `getsockopt` errors (such as `EPERM` or `EBADF`) fail so an unreadable
 /// timeout never silently turns into an unlimited wait.
 priv fn std.net_sock_timeout_end_ns(raw: i32, opt: i32) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
-    if raw < 0i32 || std.os.target() is .Windows | .Wasm {
+    if raw < 0i32 || std.os.target() is .Windows | .Wasm | .Horizon {
         return .None
     }
     let (value, len): (std.os.SockValue, std.os.SockLen) = loop {
@@ -325,7 +327,7 @@ priv fn net_linux_set_send_timeout(raw: i32, ns: u64) fails { std.os.Errno } {
 /// Private libc seam for Linux `accept4(2)` (via `syscall(2)` so Darwin `-O0` links carry zero
 /// undefined `_accept4` symbol), Linux `setsockopt(2)` with a `struct timeval`, and POSIX `send(2)`
 /// (present on Linux and Darwin).
-@target(os: "linux", os: "macos", os: "wasm")
+@target(os: "linux", os: "macos", os: "wasm", os: "horizon")
 priv shareable extern service NetSys {
     @target(os: "linux")
     fn accept4_syscall(
@@ -338,11 +340,11 @@ priv shareable extern service NetSys {
     @target(os: "linux")
     fn setsockopt_timeval(fd: i32, level: i32, name: i32, value: std.os.SockValue, len: u32) -> i32 fails { std.os.Errno } = "setsockopt";
     fn send(fd: i32, buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send";
-    @target(os: "linux", os: "macos")
+    @target(os: "linux", os: "macos", os: "horizon")
     fn recv(fd: i32, mut buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv";
-    @target(os: "linux", os: "macos")
+    @target(os: "linux", os: "macos", os: "horizon")
     fn sendto(fd: i32, buf: [u8], flags: i32, addr: std.os.SockAddrIn, addrlen: u32) -> i64 fails { std.os.Errno } = "sendto";
-    @target(os: "linux", os: "macos")
+    @target(os: "linux", os: "macos", os: "horizon")
     fn recvfrom(fd: i32, mut buf: [u8], flags: i32, mut addr: std.os.SockAddrIn, mut addrlen: std.os.SockLen) -> i64 fails { std.os.Errno } = "recvfrom";
 }
 
@@ -476,7 +478,7 @@ priv fn std.net_posix_is_listening(raw: i32) -> bool needs { std.os.Libc } fails
             .Err(e) if e.code == std.os.EINVAL => false,
             .Err(e) => fail e,
         },
-        .Windows | .Wasm => false,
+        .Windows | .Wasm | .Horizon => false,
     }
 }
 
@@ -641,7 +643,7 @@ pub const std.os.IPPROTO_TCP: i32 = 6;
 /// IPv6 socket-option level (`41` on Linux, macOS, and Windows).
 pub const std.os.IPPROTO_IPV6: i32 = 41;
 /// `IPPROTO_IPV6` option restricting an IPv6 listener to IPv6 only (`26` Linux, `27` macOS/Windows).
-pub const std.os.IPV6_V6ONLY: i32 = match std.os.target() { .Linux => 26i32, .MacOs | .Windows => 27i32, .Wasm => 0i32 };
+pub const std.os.IPV6_V6ONLY: i32 = match std.os.target() { .Linux => 26i32, .MacOs | .Windows | .Horizon => 27i32, .Wasm => 0i32 };
 /// UDP protocol number for `setsockopt`/`getsockopt` (identical on Linux, Darwin, and Windows).
 pub const std.os.IPPROTO_UDP: i32 = 17;
 pub const std.os.TCP_NODELAY: i32 = 1;
@@ -654,7 +656,7 @@ pub const std.os.TCP_DEFER_ACCEPT: i32 = if std.os.linux() { 9 } else { 0 };
 /// Linux `IPPROTO_TCP` one-shot option disabling delayed ACK (`12`, non-sticky); `0` elsewhere.
 pub const std.os.TCP_QUICKACK: i32 = if std.os.linux() { 12 } else { 0 };
 /// `IPPROTO_TCP` TCP Fast Open option (`23` Linux, `261` Darwin, `15` Windows).
-pub const std.os.TCP_FASTOPEN: i32 = match std.os.target() { .Linux => 23, .MacOs => 261, .Windows | .Wasm => 15 };
+pub const std.os.TCP_FASTOPEN: i32 = match std.os.target() { .Linux => 23, .MacOs => 261, .Windows | .Wasm | .Horizon => 15 };
 /// Linux `IPPROTO_UDP` generic segmentation offload (GSO) segment size (`103`); `0` elsewhere.
 pub const std.os.UDP_SEGMENT: i32 = if std.os.linux() { 103 } else { 0 };
 /// Linux `IPPROTO_UDP` generic receive offload (GRO) toggle (`104`); `0` elsewhere.
@@ -695,7 +697,7 @@ priv fn socket_domain_posix(domain: i32, ty: i32) -> i32 needs { std.os.Libc } f
     loop {
         let got: std.os.Attempt<i32> = try {
             let raw: i32 = std.os.Libc.socket(domain, ty | std.os.SOCK_CLOEXEC, 0)?
-            if !(std.os.target() is .Linux) {
+            if !(std.os.target() is .Linux | .Horizon) {
                 if (try std.sys.close_on_exec(raw)) is .Err(err) {
                     std.os.close_quiet(std.os.Fd { raw })
                     fail err
@@ -1096,7 +1098,7 @@ priv fn std.send_vectored2_flags(fd: std.os.BorrowedFd, a: [u8], b: [u8], extra_
     if a_cap == 0u64 && b_cap == 0u64 {
         return 0
     }
-    if std.os.target() is .Wasm {
+    if std.os.target() is .Wasm | .Horizon {
         fail std.os.Errno { code: std.os.ENOSYS }
     }
     let a_slice: [u8] = if a_cap == 0u64 { b"" } else { a[0u64..a_cap] }
@@ -1362,7 +1364,7 @@ pub fn std.os.sendfile(
     if len == 0u64 {
         return 0
     }
-    if std.os.target() is .Wasm {
+    if std.os.target() is .Wasm | .Horizon {
         fail std.os.Errno { code: std.os.ENOSYS }
     }
     if std.os.target() is .Windows {

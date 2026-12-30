@@ -225,7 +225,7 @@ pub fn std.sys.Net.sendfile(
     };
     let chunk: u64 = if len < 32768u64 { len } else { 32768u64 };
     let scratch: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chunk);
-    let got: u64 = if had_native_file && !(std.os.target() is .Wasm) {
+    let got: u64 = if had_native_file && !(std.os.target() is .Wasm | .Horizon) {
         let tok = std.rt.enter_blocking(std.rt.BlockKind.Syscall);
         defer std.rt.exit_blocking(tok);
         std.sys.Fs.read_at(file, offset, chunk, mut scratch)?
@@ -267,7 +267,7 @@ priv struct NetIpMreq {
 priv fn net_ip_add_membership_for_os(os: std.os.Os) -> i32 {
     match os {
         .Linux => 35i32,
-        .MacOs | .Windows | .Wasm => 12i32,
+        .MacOs | .Windows | .Wasm | .Horizon => 12i32,
     }
 }
 
@@ -408,7 +408,7 @@ priv enum FdBlockState {
 /// `win_fd_get_flags` on Windows, returning `NonBlocking` for `raw < 0`, WASM, `EBADF`, or a
 /// set non-blocking flag, `Blocking` when clear, and `Unknown` when the probe cannot answer.
 priv fn net_fd_block_state(raw: i32) -> (FdBlockState, i32) {
-    if raw < 0i32 || std.os.target() is .Wasm {
+    if raw < 0i32 || std.os.target() is .Wasm | .Horizon {
         return (FdBlockState.NonBlocking, 0i32)
     }
     if std.os.target() is .Linux | .MacOs {
@@ -463,7 +463,7 @@ priv fn net_fd_block_state(raw: i32) -> (FdBlockState, i32) {
 /// goes straight to the kernel syscall. A concurrent `set_nonblocking(fd, false)` from another thread
 /// between the check and the syscall can still let that call block without a handoff.
 priv fn net_enter_blocking_fd_state(raw: i32) -> (Option<std.rt.BlockToken>, FdBlockState, i32) {
-    if raw < 0i32 || std.os.target() is .Wasm || !net_wait_is_watched() {
+    if raw < 0i32 || std.os.target() is .Wasm | .Horizon || !net_wait_is_watched() {
         return (Option.None, FdBlockState.Unknown, 0i32)
     }
     let (bstate, fl) = net_fd_block_state(raw);
@@ -533,6 +533,8 @@ priv fn net_wait_then_accept(listener: std.os.Fd, take: () -> Result<std.os.Fd, 
         let began_ns = std.rt.monotonic_ns()
         if std.os.target() is .Windows {
             win_net_wait_ready_sliced(raw, 0, began_ns)?
+        } else if std.os.target() is .Horizon {
+            ()
         } else if raw.to_u64() < NET_TURNS && net_posix_is_listening(raw)? {
             let end_ns = net_accept_end_ns(raw, std.os.target())?
             let turns = std.rt.map_table_once(std.rt.root_at(std.rt.ROOT_NET_TURNS), NET_TURNS * 4)
@@ -671,7 +673,7 @@ pub layer std.sys.Net.Live: std.sys.Net {
                     .V4 => std.rt.win_net_socket_of(ty)?,
                     .V6 => std.rt.win_net_socket_of_v6(ty)?,
                 }),
-                .Linux | .MacOs => std.os.from_raw(provide { std.os.Libc } {
+                .Linux | .MacOs | .Horizon => std.os.from_raw(provide { std.os.Libc } {
                     match family {
                         .V4 => std.os.socket_of(ty)?,
                         .V6 => std.os.socket_of_v6(ty)?,
@@ -897,7 +899,7 @@ pub layer std.sys.Net.Live: std.sys.Net {
         }
     }
     fn try_sendfile_os(fd: std.os.Fd, file: std.sys.NativeFileFd, offset: u64, len: u64) -> Option<u64> fails { std.sys.IoError } {
-        let should_enter = len > 0u64 && offset <= std.sys.MAX_FILE_LEN && !(std.os.target() is .Wasm);
+        let should_enter = len > 0u64 && offset <= std.sys.MAX_FILE_LEN && !(std.os.target() is .Wasm | .Horizon);
         if should_enter && net_wait_is_sliced() {
             let (bstate, _) = net_fd_block_state(fd.borrow().raw_fd());
             if bstate is .Blocking {
@@ -956,6 +958,14 @@ pub layer std.sys.Net.Live: std.sys.Net {
                             .Err(e) => fail e,
                         }
                     }
+                }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, ""),
+            }
+        } else if (std.os.target() is .Horizon) && max_bytes > 0u64 {
+            try {
+                provide { std.os.Libc } {
+                    net_recv_upto_flags(fd, mut into, max_bytes, 0i32)?
                 }
             } catch {
                 std.os.Errno { code } => fail std.sys.io_of(code, ""),
@@ -1080,7 +1090,7 @@ pub layer std.sys.Net.Live: std.sys.Net {
     fn local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } {
         let raw: Vec<u32> = try {
             match std.os.target() {
-                .Wasm => fail std.os.Errno { code: std.os.ENOSYS },
+                .Wasm | .Horizon => fail std.os.Errno { code: std.os.ENOSYS },
                 .Windows => std.rt.win_net_local_addrs()?,
                 .Linux | .MacOs => posix_local_addrs()?,
             }
@@ -1105,7 +1115,7 @@ pub layer std.sys.Net.Live: std.sys.Net {
         let mreq: NetIpMreq = pack_ip_mreq(group, interface.bits())
         try {
             match std.os.target() {
-                .Wasm => fail std.os.Errno { code: std.os.ENOSYS },
+                .Wasm | .Horizon => fail std.os.Errno { code: std.os.ENOSYS },
                 .Windows => std.rt.win_net_join_multicast_v4(raw, mreq.multiaddr, mreq.interface)?,
                 .Linux | .MacOs => posix_join_multicast_v4(raw, mreq)?,
             }
@@ -1116,7 +1126,7 @@ pub layer std.sys.Net.Live: std.sys.Net {
     fn set_mark(fd: std.os.Fd, mark: u32) fails { std.sys.IoError } {
         try {
             match std.os.target() {
-                .Wasm => fail std.os.Errno { code: std.os.ENOSYS },
+                .Wasm | .Horizon => fail std.os.Errno { code: std.os.ENOSYS },
                 .MacOs | .Windows => fail std.os.Errno { code: std.os.ENOPROTOOPT },
                 .Linux => {
                     if fd.borrow().raw_fd() < 0 {
@@ -1135,7 +1145,7 @@ pub layer std.sys.Net.Live: std.sys.Net {
         try {
             match std.os.target() {
                 .Wasm => fail std.os.Errno { code: std.os.ENOSYS },
-                .Linux | .MacOs | .Windows => {
+                .Linux | .MacOs | .Windows | .Horizon => {
                     if fd.borrow().raw_fd() < 0 {
                         fail std.os.Errno { code: std.os.EBADF }
                     }
@@ -1152,7 +1162,7 @@ pub layer std.sys.Net.Live: std.sys.Net {
         try {
             match std.os.target() {
                 .Wasm => fail std.os.Errno { code: std.os.ENOSYS },
-                .Linux | .MacOs | .Windows => {
+                .Linux | .MacOs | .Windows | .Horizon => {
                     if fd.borrow().raw_fd() < 0 {
                         fail std.os.Errno { code: std.os.EBADF }
                     }

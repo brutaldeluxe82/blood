@@ -693,6 +693,13 @@ test "os_names maps each Os and target constants derive from its target row" {
     assert wasm.dll_suffix == ".so"
     assert wasm.null_device == "/dev/null"
 
+    let horizon: std.os.OsNames = std.os.os_names(.Horizon)
+    assert horizon.exe_suffix == ".nro"
+    assert horizon.test_bin_suffix == ".nro"
+    assert horizon.dll_prefix == ""
+    assert horizon.dll_suffix == ".nro"
+    assert horizon.null_device == "/dev/null"
+
     let host: std.os.OsNames = std.os.os_names(std.os.target())
     assert std.os.EXE_SUFFIX == host.exe_suffix
     assert std.os.TEST_BIN_SUFFIX == host.test_bin_suffix
@@ -742,6 +749,7 @@ priv fn os_prune_match_guard(run_foreign: bool) -> u8 {
             if run_foreign { let _ = provide { OsPruneWasmOnly } { OsPruneWasmOnly.probe() } }
             3u8
         }
+        .Horizon => 4u8,
     }
 }
 
@@ -776,6 +784,7 @@ test "std.os.target() matches std.os.target_os(), derives Eq/Ord/Hash/Show/Pack,
     assert (t is .MacOs) == std.os.macos()
     assert (t is .Windows) == std.os.windows()
     assert std.os.Os.Linux < std.os.Os.MacOs && std.os.Os.MacOs < std.os.Os.Windows && std.os.Os.Windows < std.os.Os.Wasm
+    assert std.os.Os.Wasm < std.os.Os.Horizon
     let shown: str = ""
     std.Show.show(std.os.Os.Windows, mut shown)
     assert shown == "Os.Windows"
@@ -874,12 +883,14 @@ test "os_from_tag and dns_eai_for_os cover all std.os.Os variants and tag fallba
     assert os_from_tag(1u8) == std.os.Os.MacOs
     assert os_from_tag(2u8) == std.os.Os.Windows
     assert os_from_tag(3u8) == std.os.Os.Wasm
+    assert os_from_tag(4u8) == std.os.Os.Horizon
     assert os_from_tag(255u8) == std.os.Os.Wasm
     assert os_from_tag(std.os.target_os()) == std.os.target()
     assert dns_eai_for_os(std.os.Os.Linux).noname == -2
     assert dns_eai_for_os(std.os.Os.MacOs).noname == 8
     assert dns_eai_for_os(std.os.Os.Windows).noname == 11001
     assert dns_eai_for_os(std.os.Os.Wasm).noname == 8
+    assert dns_eai_for_os(std.os.Os.Horizon).noname == 8
 }
 
 test "SockValue LE accessors round-trip exact max offsets without touching neighbor bytes" {

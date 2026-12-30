@@ -207,6 +207,15 @@ pub struct std.sys.PollReg {
 /// close fails. `wake_cell` is allocated lazily on the first [[std.sys.Poller.waker]] call or the
 /// first blocking wait in a live task scope (`0` otherwise, so a queue that needs neither pays
 /// nothing for it).
+/// libnx/newlib `struct pollfd`: an `i32` descriptor, 2-byte events, 2-byte revents.
+@derive(std.Eq, Copy)
+@repr(C)
+pub struct std.sys.HorizonPollFd {
+    priv fd: i32,
+    priv events: i16,
+    priv revents: i16,
+}
+
 pub struct std.sys.Poller {
     priv fd: i32,
     priv shape: std.sys.EpollShape,
@@ -231,6 +240,8 @@ pub struct std.sys.Poller {
     priv win_fds: std.Vec<std.sys.WsaPollFd> = std.Vec.new<std.sys.WsaPollFd>(),
     priv win_meta: std.Vec<std.sys.WinPollMeta> = std.Vec.new<std.sys.WinPollMeta>(),
     priv win_cursor: u64 = 0u64,
+    /// Horizon `poll(2)` descriptor array, parallel to `regs` (empty elsewhere).
+    priv hzn_fds: std.Vec<std.sys.HorizonPollFd> = std.Vec.new<std.sys.HorizonPollFd>(),
     /// Whether the last kernel wait was cut short by a signal (`EINTR` / `WSAEINTR`).
     priv interrupted: bool = false,
     /// Total nanoseconds of finite kernel-wait slices (or a Windows empty-set sleep) and completed
@@ -711,6 +722,8 @@ priv fn wake_attach(mut p: std.sys.Poller, token: std.sys.Token) -> u64 fails { 
         let c: u64 = wake_cell_new_win(rd, wr, token.raw);
         win_poll_attach_wake_slot(mut p, rd, token);
         c
+    } else if std.os.target() is .Horizon {
+        wake_cell_new(WAKE_KIND_MOCK, -1, token.raw)
     } else {
         fail std.sys.io_of(std.os.ENOSYS, "")
     };
@@ -927,7 +940,7 @@ pub layer std.sys.Poll.Live: std.sys.Poll {
             std.Option.Some { value: ns } => ns != 0u64,
             std.Option.None {} => true,
         };
-        provide { std.os.EpollSys, std.os.KqueueSys } {
+        provide { std.os.EpollSys, std.os.KqueueSys, std.sys.HorizonPollSys } {
             if blocks {
                 let tok = std.rt.enter_blocking(.Syscall);
                 defer std.rt.exit_blocking(tok);
@@ -951,6 +964,10 @@ pub layer std.sys.Poll.Live: std.sys.Poll {
                 p.win_fds.clear();
                 p.win_meta.clear();
                 p.win_cursor = 0u64;
+                wake_close_and_release(cell);
+            } else if std.os.target() is .Horizon {
+                p.regs.clear();
+                p.hzn_fds.clear();
                 wake_close_and_release(cell);
             } else {
                 p.darwin_regs.clear()

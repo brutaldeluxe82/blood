@@ -243,6 +243,31 @@ pub fn std.os.mkdir_all(path: str) needs { std.os.Libc } fails { std.os.Errno } 
     if path.len() == 0 || std.text.find_byte_in(path, 0, path.len(), 0) < path.len() {
         fail std.os.Errno { code: std.os.EINVAL }
     }
+    if std.os.target() is .Horizon {
+        let end: u64 = std.path.trim_slashes(path)
+        let colon: u64 = std.text.find_byte_in(path, 0u64, end, 58u8)
+        let prefix: u64 = if colon < end { colon + 1u64 } else { 0u64 }
+        let start: u64 = if prefix < end && path.byte(prefix) == 47u8 { prefix + 1u64 } else { prefix }
+        let cur: u64 = start
+        while cur < end {
+            if path.byte(cur) == 47u8 {
+                cur += 1u64
+                continue
+            };
+            let sep: u64 = std.text.find_byte_in(path, cur, end, 47u8)
+            let part_end: u64 = if sep < end { sep } else { end }
+            let part: str = path[0u64..part_end].clone()
+            try {
+                provide { std.sys.FsSys } { std.sys.FsSys.mkdir(part, 511u32)?; () }
+            } catch {
+                std.os.Errno { code } => {
+                    if code != std.os.EEXIST || !is_dir_or_link(part) { fail std.os.Errno { code } }
+                }
+            };
+            cur = part_end
+        };
+        return
+    }
     if std.os.target() is .Windows {
         let wp: std.path.WinPrefix = std.path.parse_win_prefix(path)
         if !std.path.win_prefix_is_complete(path, wp) || win_has_non_verbatim_alias(path, wp) {
@@ -730,10 +755,44 @@ priv fn read_code(path: str, mut into: std.bytes.Bytes) -> i32 needs { std.os.Li
     }
 }
 
+/// newlib/libnx has a simple devoptab filesystem without POSIX `renameat`/`openat`: write the
+/// target directly (create/truncate), flush, and close. `sdmc:/` drops straight to the SD card;
+/// `romfs:/` is read-only and fails the open.
+priv fn write_atomic_horizon(path: str, bytes: [u8]) -> i32 needs { std.os.Libc } {
+    let fd: std.os.Fd = try {
+        std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 420u32)?
+    } catch {
+        std.os.Errno { code } => return code,
+    };
+    let write_err: Option<i32> = try {
+        std.os.write_all(fd, bytes)?;
+        std.os.sync(fd)?;
+        Option.None
+    } catch {
+        std.os.Errno { code } => Option.Some { value: code },
+    };
+    let close_err: Option<i32> = try {
+        std.os.close(move fd)?;
+        Option.None
+    } catch {
+        std.os.Errno { code } => Option.Some { value: code },
+    };
+    match write_err {
+        Option.Some { value: code } => code,
+        Option.None {} => match close_err {
+            Option.Some { value: code } => code,
+            Option.None {} => 0i32,
+        },
+    }
+}
+
 /// Replaces the file at `path` with `bytes` through `std.os.save_atomic`, durable once it
 /// returns: `0`, or the `errno` it failed with; a failure leaves `path` as it was and no temp
 /// file behind.
 priv fn write_atomic(path: str, bytes: Vec<u8>) -> i32 needs { std.os.Libc } {
+    if std.os.target() is .Horizon {
+        return write_atomic_horizon(path, bytes.view_of())
+    };
     try {
         std.os.save_atomic(path, bytes.view_of())?
         0

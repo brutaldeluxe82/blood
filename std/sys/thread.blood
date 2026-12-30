@@ -133,9 +133,10 @@ pub fn Thread.spawn<A: ?Discard + std.Portable, T: ?Discard + std.Portable>(
         return .Err(Thread.SpawnError<A> { arg: move arg, error: std.sys.io_of(check_errno, "") })
     }
     // Root the strong `blood_rt_scope_unwind` definition so `TLS_UNWIND_CLEANUP_HEAD` runs in
-    // native libraries even under `Threads.Denied` without linking `std.tasks`.
-    if !(std.os.target() is .Wasm) {
-        if false { std.rt.scope_unwind(0) }
+    // native libraries even under `Threads.Denied` without linking `std.tasks`. Horizon/WASM
+    // have no native unwind-cleanup path; keep the root out of their reachability graph.
+    if !(std.os.target() is .Horizon) && !(std.os.target() is .Wasm) {
+        if false { std.rt.scope_unwind(0u64) }
     }
     let slot_size = std.num.max(std.num.max(std.mem.size_of<A>(), std.mem.size_of<T>()), 1)
     let slot_align = std.num.max(std.mem.align_of<A>(), std.mem.align_of<T>())

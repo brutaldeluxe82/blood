@@ -29,16 +29,16 @@ pub struct std.os.FileTimes {
 /// state (`setenv`, `chdir`, `umask`, `readdir`, `strerror`). `...mode` marks the C variadic
 /// trailing `mode_t` argument so Darwin arm64 passes it on the stack.
 pub shareable extern service std.os.FdAtSys {
-    @target(os: "linux", os: "macos", os: "wasm") fn open(path: str, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon") fn open(path: str, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
     @target(os: "linux", os: "macos", os: "wasm") fn openat(dirfd: i32, name: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat";
-    @target(os: "linux", os: "macos", os: "wasm") priv fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
-    @target(os: "linux", os: "macos", os: "wasm") fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon") priv fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon") fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
     @target(os: "linux", os: "macos", os: "wasm") fn pread(fd: i32, mut buf: [u8], offset: i64) -> i64 fails { std.os.Errno } = "pread";
-    @target(os: "linux", os: "macos", os: "wasm") fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon") fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
     @target(os: "linux", os: "macos", os: "wasm") fn pwrite(fd: i32, buf: [u8], offset: i64) -> i64 fails { std.os.Errno } = "pwrite";
-    @target(os: "linux", os: "macos", os: "wasm") fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
-    @target(os: "linux", os: "macos", os: "wasm") fn stat(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "stat";
-    @target(os: "linux", os: "macos", os: "wasm") fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat";
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon") fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon") fn stat(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "stat";
+    @target(os: "linux", os: "macos", os: "wasm", os: "horizon") fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "fstat";
     @target(os: "linux", os: "macos", os: "wasm") fn fstatat(dirfd: i32, name: std.ffi.CStr, mut st: std.sys.CStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat";
     @target(os: "macos") fn getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { std.os.Errno } = "__getdirentries64";
     @target(os: "linux", os: "macos", os: "wasm") priv fn getrlimit(resource: i32, mut rlim: RlimitBuf) -> i32 fails { std.os.Errno } = "getrlimit";
@@ -61,17 +61,17 @@ pub shareable extern service std.os.FdAtSys {
 
 /// `AT_FDCWD` for `*at(2)`: `-100` (Linux) or `-2` (Darwin).
 pub const std.os.AT_FDCWD: i32 = if std.os.linux() { -100 } else { -2 };
-/// `AT_REMOVEDIR` for `unlinkat(2)`: `0x200` (Linux) or `0x0080` (Darwin).
-pub const std.os.AT_REMOVEDIR: i32 = if std.os.linux() { 512 } else { 128 };
-/// `AT_SYMLINK_NOFOLLOW` for `fstatat(2)` / `statx(2)`: `0x100` (Linux) or `0x0020` (Darwin).
-pub const std.os.AT_SYMLINK_NOFOLLOW: i32 = if std.os.linux() { 256 } else { 32 };
+/// `AT_REMOVEDIR` for `unlinkat(2)`: `0x200` (Linux), `0x0080` (Darwin), or `0x0008` (newlib).
+pub const std.os.AT_REMOVEDIR: i32 = if std.os.linux() { 512 } else if std.os.target() is .Horizon { 8 } else { 128 };
+/// `AT_SYMLINK_NOFOLLOW` for `fstatat(2)` / `statx(2)`: `0x100` (Linux), `0x0020` (Darwin), or `0x0002` (newlib).
+pub const std.os.AT_SYMLINK_NOFOLLOW: i32 = if std.os.linux() { 256 } else if std.os.target() is .Horizon { 2 } else { 32 };
 /// Special `tv_nsec` for [[std.os.futimens]] / [[std.os.utimensat]]: set to the current time.
-pub const std.os.UTIME_NOW: i64 = if std.os.linux() { 1073741823i64 } else { -1i64 };
+pub const std.os.UTIME_NOW: i64 = if std.os.linux() { 1073741823i64 } else if std.os.target() is .Horizon { -2i64 } else { -1i64 };
 /// Special `tv_nsec` for [[std.os.futimens]] / [[std.os.utimensat]]: leave the slot unchanged.
-pub const std.os.UTIME_OMIT: i64 = if std.os.linux() { 1073741822i64 } else { -2i64 };
+pub const std.os.UTIME_OMIT: i64 = if std.os.linux() { 1073741822i64 } else if std.os.target() is .Horizon { -1i64 } else { -2i64 };
 /// `AT_EACCESS` for `faccessat(2)`: test the effective user/group IDs, as `fd` does via
-/// `faccess`. `0x200` (Linux) or `0x0010` (Darwin).
-pub const std.os.AT_EACCESS: i32 = if std.os.linux() { 512 } else { 16 };
+/// `faccess`. `0x200` (Linux), `0x0010` (Darwin), or `0x0001` (newlib).
+pub const std.os.AT_EACCESS: i32 = if std.os.linux() { 512 } else if std.os.target() is .Horizon { 1 } else { 16 };
 /// `X_OK` for `faccessat(2)`: every execute bit that applies to the effective IDs.
 pub const std.os.X_OK: i32 = 1;
 /// `AT_REALDEV` for Darwin `fstatat(2)` (`0x0200`; `0` on Linux).
@@ -171,6 +171,29 @@ priv fn pread_fd_once(raw: i32, mut buf: [u8], off: i64) -> u64 fails { std.os.E
         if off < 0i64 { fail std.os.Errno { code: std.os.EINVAL } }
         return std.rt.win_pread(raw, mut buf, off.to_u64())?
     }
+    if std.os.target() is .Horizon {
+        if off < 0i64 { fail std.os.Errno { code: std.os.EINVAL } };
+        let saved: i64 = provide { std.os.FdAtSys } {
+            retry_eintr<i64>({ => try std.os.FdAtSys.lseek(raw, 0i64, std.os.SEEK_CUR) })?
+        };
+        let _ = provide { std.os.FdAtSys } {
+            retry_eintr<i64>({ => try std.os.FdAtSys.lseek(raw, off, std.os.SEEK_SET) })?
+        };
+        let got: u64 = 0u64
+        let failed: Option<i32> = try {
+            got = read_fd_once(raw, mut buf)?;
+            Option.None
+        } catch {
+            std.os.Errno { code } => Option.Some { value: code },
+        };
+        let _ = provide { std.os.FdAtSys } {
+            retry_eintr<i64>({ => try std.os.FdAtSys.lseek(raw, saved, std.os.SEEK_SET) })?
+        };
+        match failed {
+            Option.Some { value: code } => fail std.os.Errno { code },
+            Option.None {} => return got,
+        }
+    };
     provide { std.os.FdAtSys } {
         retry_eintr<i64>({ => try std.os.FdAtSys.pread(raw, mut buf, off) })?.to_u64()
     }
@@ -183,6 +206,31 @@ priv fn pwrite_fd_once(raw: i32, buf: [u8], off: i64) -> u64 fails { std.os.Errn
         if off < 0i64 { fail std.os.Errno { code: std.os.EINVAL } }
         return std.rt.win_pwrite(raw, buf, off.to_u64())?
     }
+    if std.os.target() is .Horizon {
+        if off < 0i64 { fail std.os.Errno { code: std.os.EINVAL } };
+        let saved: i64 = provide { std.os.FdAtSys } {
+            retry_eintr<i64>({ => try std.os.FdAtSys.lseek(raw, 0i64, std.os.SEEK_CUR) })?
+        };
+        let _ = provide { std.os.FdAtSys } {
+            retry_eintr<i64>({ => try std.os.FdAtSys.lseek(raw, off, std.os.SEEK_SET) })?
+        };
+        let got: u64 = 0u64
+        let failed: Option<i32> = try {
+            got = provide { std.os.FdAtSys } {
+                retry_eintr<i64>({ => try std.os.FdAtSys.write(raw, buf) })?.to_u64()
+            };
+            Option.None
+        } catch {
+            std.os.Errno { code } => Option.Some { value: code },
+        };
+        let _ = provide { std.os.FdAtSys } {
+            retry_eintr<i64>({ => try std.os.FdAtSys.lseek(raw, saved, std.os.SEEK_SET) })?
+        };
+        match failed {
+            Option.Some { value: code } => fail std.os.Errno { code },
+            Option.None {} => return got,
+        }
+    };
     provide { std.os.FdAtSys } {
         retry_eintr<i64>({ => try std.os.FdAtSys.pwrite(raw, buf, off) })?.to_u64()
     }
@@ -258,6 +306,9 @@ pub fn std.os.BorrowedFd.pwrite(fd: std.os.BorrowedFd, buf: [u8], offset: u64) -
     let raw: i32 = fd.raw
     if std.os.target() is .Windows {
         return std.rt.win_pwrite(raw, buf, offset)?
+    }
+    if std.os.target() is .Horizon {
+        return fd.pwrite_non_append(buf, offset)?
     }
     let fl: i32 = fcntl_retry(raw, std.os.F_GETFL, 0)?
     if (fl & 3) == std.os.O_RDONLY { fail std.os.Errno { code: std.os.EBADF } }

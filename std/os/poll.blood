@@ -468,8 +468,8 @@ pub const std.os.EPOLLHUP: u32 = 16;
 pub const std.os.EPOLLRDHUP: u32 = 8192;
 pub const std.os.EPOLLONESHOT: u32 = 1073741824;
 pub const std.os.EPOLLET: u32 = 2147483648;
-/// <time.h>'s `CLOCK_MONOTONIC`: 1 on Linux, 6 on Darwin.
-pub const std.os.CLOCK_MONOTONIC: i32 = if std.os.linux() { 1 } else { 6 };
+/// <time.h>'s `CLOCK_MONOTONIC`: 1 on Linux, 4 on newlib/Horizon, 6 on Darwin.
+pub const std.os.CLOCK_MONOTONIC: i32 = if std.os.linux() { 1 } else if std.os.target() is .Horizon { 4 } else { 6 };
 /// Darwin `<time.h>`'s `CLOCK_UPTIME_RAW` (8): matches `mach_absolute_time()` (~41 ns ticks on
 /// Apple Silicon) and pauses while the system is asleep, matching Linux `CLOCK_MONOTONIC`.
 pub const std.os.CLOCK_UPTIME_RAW: i32 = 8;

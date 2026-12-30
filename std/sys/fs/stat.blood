@@ -44,6 +44,16 @@ pub struct std.sys.StatLayout {
     /// The word index where `st_birthtim` starts, or `None` on a kernel whose `struct stat` states no
     /// birth time (Linux, Windows, WASM), where [[std.sys.stat_birth]] answers `None`.
     birth_at: Option<u64>,
+    /// Bit shift of `st_dev` inside word 0, and of `st_ino` inside `ino_at`; newlib packs
+    /// both into the low word. Zero on the other targets.
+    dev_shift: u64 = 0,
+    ino_shift: u64 = 0,
+    ino_mask: u64 = 18446744073709551615u64,
+    /// Bit shift of `st_rdev` inside `rdev_at`; zero on the other targets.
+    rdev_shift: u64 = 0,
+    /// Width masks for `st_uid`/`st_gid`; full 32-bit on the other targets.
+    uid_mask: u64 = 4294967295u64,
+    gid_mask: u64 = 4294967295u64,
 }
 
 /// Chosen per target, in the shape of std.os's per-target rules (the `O_*` flags, errno): a
@@ -52,6 +62,9 @@ pub struct std.sys.StatLayout {
 pub fn std.sys.stat_layout() -> std.sys.StatLayout {
     if std.os.linux() {
         return std.sys.linux_stat_layout(std.os.host_cpu());
+    };
+    if std.os.target() is .Horizon {
+        return std.sys.newlib_stat_layout()
     };
     if std.os.target() is .Wasm {
         return std.sys.wasi_stat_layout()
@@ -82,6 +95,24 @@ pub fn std.sys.stat_layout() -> std.sys.StatLayout {
 /// `words[at + 1]` on `.Wasm`.
 pub fn std.sys.wasi_stat_layout() -> std.sys.StatLayout {
     std.sys.StatLayout { dev_mask: 0xffffffffffffffffu64, rdev_at: 5, rdev_mask: 0xffffffffffffffffu64, mode_at: 3, mode_shift: 0, nlink_at: 2, nlink_shift: 0, nlink_mask: 0xffffffffffffffffu64, size_at: 6, blocks_at: 8, atime_at: 9, mtime_at: 11, ctime_at: 13, ino_at: 1, uid_at: 3, uid_shift: 32, gid_at: 4, gid_shift: 0, flags_at: 0, flags_shift: 0, birth_at: Option.None }
+}
+
+/// `newlib`'s `struct stat` on devkitA64 aarch64 (`104` bytes): narrow device/inode/mode/link/id
+/// fields packed into the first two 64-bit words, `st_size` at byte 16, `st_atim/mtim/ctim` at
+/// bytes 24/40/56, `st_blocks` at byte 80.
+pub fn std.sys.newlib_stat_layout() -> std.sys.StatLayout {
+    std.sys.StatLayout {
+        dev_mask: 65535,
+        rdev_at: 1, rdev_mask: 65535, rdev_shift: 48,
+        mode_at: 0, mode_shift: 32,
+        nlink_at: 1, nlink_shift: 0, nlink_mask: 65535,
+        size_at: 2, blocks_at: 10,
+        atime_at: 3, mtime_at: 5, ctime_at: 7,
+        ino_at: 0, ino_shift: 16, ino_mask: 65535,
+        uid_at: 1, uid_shift: 16, uid_mask: 65535,
+        gid_at: 1, gid_shift: 32, gid_mask: 65535,
+        flags_at: 0, flags_shift: 0, birth_at: Option.None,
+    }
 }
 
 /// Linux's `struct stat` in words, per CPU: both share `st_dev` (0), `st_ino` (8), `st_size`
@@ -120,6 +151,8 @@ pub struct std.sys.DirentLayout {
 pub fn std.sys.dirent_layout() -> std.sys.DirentLayout {
     if std.os.linux() {
         std.sys.DirentLayout { rec_at: 16, namlen_at: Option.None, type_at: 18, name_at: 19 }
+    } else if std.os.target() is .Horizon {
+        std.sys.DirentLayout { rec_at: 0, namlen_at: Option.None, type_at: 10, name_at: 11 }
     } else {
         std.sys.DirentLayout { rec_at: 16, namlen_at: Option.Some(18), type_at: 20, name_at: 21 }
     }
@@ -225,14 +258,14 @@ pub fn std.sys.stat_ino(st: std.sys.CStat) -> u64 {
 /// The `st_uid` of `st`: byte 16 on Darwin/Windows, byte 28 (x86_64, WASM) or 24 (aarch64).
 pub fn std.sys.stat_uid(st: std.sys.CStat) -> u32 {
     let n = std.sys.stat_layout()
-    ((st.words[n.uid_at].to_u64() >> n.uid_shift) & 0xffffffffu64).to_u32()
+    ((st.words[n.uid_at].to_u64() >> n.uid_shift) & n.uid_mask).to_u32()
 }
 
 /// The `st_gid` of `st`: byte 20 on Darwin/Windows (the high word beside `st_uid`), byte 32
 /// (x86_64, WASM) or 28 (aarch64).
 pub fn std.sys.stat_gid(st: std.sys.CStat) -> u32 {
     let n = std.sys.stat_layout()
-    ((st.words[n.gid_at].to_u64() >> n.gid_shift) & 0xffffffffu64).to_u32()
+    ((st.words[n.gid_at].to_u64() >> n.gid_shift) & n.gid_mask).to_u32()
 }
 
 /// Decodes `wasi-libc`'s `struct stat.st_ctim`: `tv_sec` (`i64`) at byte 104 (word 13) and
@@ -270,7 +303,10 @@ pub fn std.sys.stat_birth(st: std.sys.CStat) -> Option<std.os.Timespec> {
 fn stat_number(st: std.sys.CStat) -> std.sys.FileId {
     if std.os.windows() { return std.sys.win_stat_number(st) }
     let n = std.sys.stat_layout()
-    std.sys.FileId { dev: st.words[0].to_u64() & n.dev_mask, low: st.words[n.ino_at].to_u64() }
+    std.sys.FileId {
+        dev: (st.words[0].to_u64() >> n.dev_shift) & n.dev_mask,
+        low: (st.words[n.ino_at].to_u64() >> n.ino_shift) & n.ino_mask,
+    }
 }
 
 /// POSIX st_dev or the full 64-bit Windows volume serial.
@@ -283,7 +319,7 @@ pub fn std.sys.stat_dev(st: std.sys.CStat) -> u64 {
 pub fn std.sys.stat_rdev(st: std.sys.CStat) -> u64 {
     if std.os.windows() { return 0u64 }
     let n: std.sys.StatLayout = std.sys.stat_layout();
-    st.words[n.rdev_at].to_u64() & n.rdev_mask
+    (st.words[n.rdev_at].to_u64() >> n.rdev_shift) & n.rdev_mask
 }
 
 /// The `st_nlink` of `st`: `u16` at byte 6 on Darwin, `u64` at 16 (x86_64 Linux, WASM),
@@ -389,7 +425,7 @@ priv fn entry_kind(raw: i32, t: u8, unknown: UnknownEntry, name: str) -> std.sys
         std.sys.FileKind.Dir
     } else if t == 10 {
         std.sys.FileKind.Symlink
-    } else if t == 0 && unknown is UnknownEntry.StatFd {
+    } else if t == 0 && unknown is UnknownEntry.StatFd && !(std.os.target() is .Horizon) {
         let st: std.sys.CStat = std.sys.zero_stat();
         try {
             fstatat_raw(raw, name, mut st, std.os.AT_SYMLINK_NOFOLLOW)?;
@@ -495,16 +531,70 @@ pub struct std.os.DirListing {
     invalid: Vec<Vec<u8>>,
 }
 
+/// newlib directory calls (`opendir`/`readdir`/`closedir` through libnx's devoptab): the Horizon
+/// equivalent of the packed Linux/Darwin `getdents` path.
+@target(os: "horizon")
+priv shareable extern service std.os.HorizonDirSys {
+    fn opendir(path: str) -> u64 = "opendir";
+    fn readdir(dir: u64) -> u64 = "readdir";
+    fn closedir(dir: u64) -> i32 = "closedir";
+    fn errno_ptr() -> u64 = "__errno";
+}
+
+@overflow(trap)
+priv fn horizon_load_u8(base: u64, off: u64) -> u8 = @intrinsic("rt_load_u8");
+
+priv fn horizon_errno() -> i32 {
+    let p: u64 = provide { std.os.HorizonDirSys } { std.os.HorizonDirSys.errno_ptr() };
+    if p == 0u64 { return std.os.EIO };
+    let b0: u32 = horizon_load_u8(p, 0u64).to_u32()
+    let b1: u32 = horizon_load_u8(p, 1u64).to_u32()
+    let b2: u32 = horizon_load_u8(p, 2u64).to_u32()
+    let b3: u32 = horizon_load_u8(p, 3u64).to_u32()
+    let code: i32 = (b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)).to_i32()
+    if code > 0i32 { code } else { std.os.EIO }
+}
+
+/// newlib `struct dirent` (`d_ino` at 0, `d_type` at 2, `d_name` at 3): walks the live directory
+/// through `opendir`/`readdir` and closes it before returning.
+priv fn list_newlib_into(path: str, mut out: Vec<std.sys.DirEntry>, mut invalid: Vec<Vec<u8>>) -> i32 {
+    let dir: u64 = provide { std.os.HorizonDirSys } { std.os.HorizonDirSys.opendir(path) };
+    if dir == 0u64 { return horizon_errno() };
+    loop {
+        let entry: u64 = provide { std.os.HorizonDirSys } { std.os.HorizonDirSys.readdir(dir) };
+        if entry == 0u64 { break }
+        let t: u8 = horizon_load_u8(entry, 2u64)
+        let name: [u8; 256] = [0u8; 256]
+        let n: u64 = 0u64
+        while n < 255u64 {
+            let c: u8 = horizon_load_u8(entry, 3u64 + n)
+            if c == 0u8 { break }
+            name[n] = c
+            n += 1u64
+        }
+        if n == 0u64 { continue }
+        if n == 1u64 && name[0] == 46u8 { continue }
+        if n == 2u64 && name[0] == 46u8 && name[1] == 46u8 { continue }
+        push_entry(-1i32, name[0u64..n], t, false, UnknownEntry.Defer, mut out, mut invalid)
+    }
+    let _ = provide { std.os.HorizonDirSys } { std.os.HorizonDirSys.closedir(dir) };
+    0i32
+}
+
 /// Appends the entries of the directory at `path` to `out`, skipping `.` and `..` and sending
 /// each non-UTF-8 name to `invalid` as its raw bytes: `0`, or the `errno` opening or reading it
 /// failed with.
 priv fn list_into_lossless(path: str, mut out: Vec<std.sys.DirEntry>, mut invalid: Vec<Vec<u8>>) -> i32 needs { std.os.Libc } {
-    try {
-        let fd: std.os.Fd = std.os.open(path, std.os.O_RDONLY | std.os.o_directory(), 0)?;
-        defer std.os.close_quiet(move fd);
-        read_dir_bulk_raw(fd.borrow().raw_fd(), "", UnknownEntry.StatFd, mut out, mut invalid)
-    } catch {
-        std.os.Errno { code } => code,
+    if std.os.target() is .Horizon {
+        list_newlib_into(path, mut out, mut invalid)
+    } else {
+        try {
+            let fd: std.os.Fd = std.os.open(path, std.os.O_RDONLY | std.os.o_directory(), 0)?;
+            defer std.os.close_quiet(move fd);
+            read_dir_bulk_raw(fd.borrow().raw_fd(), "", UnknownEntry.StatFd, mut out, mut invalid)
+        } catch {
+            std.os.Errno { code } => code,
+        }
     }
 }
 

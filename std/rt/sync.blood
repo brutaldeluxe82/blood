@@ -45,7 +45,47 @@ priv shareable extern service ThreadSys {
     fn thread_init() = "__blood_rt_thread_init";
     /// Immediate process termination bypassing recoverable `@export` `_longjmp` handlers when runtime
     /// active-scope metadata is corrupt or cyclic.
-    @target(os = "linux", os = "macos", os = "windows") fn exit_fatal(code: i32) = "_exit";
+    @target(os = "linux", os = "macos", os = "windows", os = "horizon") fn exit_fatal(code: i32) = "_exit";
+}
+
+/// Current thread's OS identifier in the representation [[ThreadSys]] joins/reaps with.
+pub fn thread_self_handle() -> u64 {
+    if std.os.target() is .Horizon {
+        // Horizon join/reap identifies a thread by its libnx `Thread*` ([[threadGetSelf]]), and
+        // [[thread_join]] compares this against the `Thread*` stored in the control block.
+        match provide { ThreadHorizonSys } { ThreadHorizonSys.threadGetSelf() } {
+            ThreadPtr.Raw { addr } => addr,
+        }
+    } else {
+        provide { ThreadSys } { ThreadSys.self_id() }
+    }
+}
+
+/// libnx `Thread` storage (handle, owns_stack, stack_mem/mirror/sz, tls_array, next, prev_next).
+pub const HORIZON_THREAD_BYTES: u64 = 56u64;
+/// libnx `threadCreate` requires a 4 KiB-aligned stack size (`stack_sz`).
+pub const HORIZON_THREAD_STACK_ALIGN: u64 = 4096u64;
+/// Main-thread-default priority and "current process core" selector from libnx thread.h.
+pub const HORIZON_THREAD_PRIO: i32 = 0x2C;
+pub const HORIZON_THREAD_CPUID: i32 = -2;
+
+/// libnx kernel thread primitives for Horizon (`threadCreate`/`threadStart`/wait/close).
+@target(os: "horizon")
+priv shareable extern service ThreadHorizonSys {
+    fn threadCreate(
+        t: ThreadPtr,
+        entry: ThreadPtr,
+        arg: ThreadPtr,
+        stack_mem: std.Option<ThreadPtr>,
+        stack_sz: u64,
+        prio: i32,
+        cpuid: i32,
+    ) -> u32 = "threadCreate";
+    fn threadStart(t: ThreadPtr) -> u32 = "threadStart";
+    fn threadWaitForExit(t: ThreadPtr) -> u32 = "threadWaitForExit";
+    fn threadClose(t: ThreadPtr) -> u32 = "threadClose";
+    fn threadGetSelf() -> ThreadPtr = "threadGetSelf";
+    fn svcSleepThread(ns: i64) = "svcSleepThread";
 }
 
 /// The CPU clock of a thread, which any thread of the process may read ([[thread_look]]).
@@ -91,16 +131,22 @@ priv shareable extern service ThreadAttrSys {
 /// macOS `QOS_CLASS_USER_INITIATED` hint so pool workers prefer performance cores on Apple Silicon.
 pub const MACOS_QOS_CLASS_USER_INITIATED: u32 = 0x19u32;
 
-@target(os = "linux", os = "macos")
+@target(os = "linux", os = "macos", os = "horizon")
 priv shareable extern service PoolSys { @c_symbol("blood_rt_pool_entry") fn entry() -> std.ffi.CFn<u64>; }
 
 @target(os = "windows")
 priv shareable extern service PoolSysWin { @c_symbol("blood_rt_pool_entry_win") fn entry() -> std.ffi.CFn<u64>; }
 
-@target(os = "linux", os = "macos", os = "windows")
+@target(os = "linux", os = "macos", os = "windows", os = "horizon")
 priv shareable extern service PoolHookSys { @c_symbol("blood_rt_pool_hook") fn hook() -> std.ffi.CFn<u64>; }
 
-@target(os = "linux", os = "macos", os = "windows")
+@target(os = "horizon")
+priv shareable extern service HorizonPoolSys {
+    fn calloc(count: u64, size: u64) -> u64 = "calloc";
+    fn free(ptr: u64) = "free";
+}
+
+@target(os = "linux", os = "macos", os = "windows", os = "horizon")
 priv shareable extern service PoolHookCall { @indirect fn call(fp: u64, op: u64, page: u64, a: u64, b: u64, c: u64) -> u64; }
 
 priv const POOL_HOOK_ENTER: u64 = 1u64;
@@ -1052,7 +1098,9 @@ priv fn pool_tid() -> u64 = @intrinsic("current_tid");
 /// arrive OS-zeroed; WASM and BIR VM (`std.perf.steps() != 0`) fall back to [[block_fresh]], so
 /// callers record the pointer in their rollback cell before calling [[pool_ring_zero_if_fallback]].
 priv fn pool_ring_alloc(bytes: u64) -> u64 {
-    if std.os.target_os() == 3u8 {
+    if std.os.target() is .Horizon {
+        block_fresh(bytes, 64u64)
+    } else if std.os.target_os() == 3u8 {
         block_fresh(bytes, 64u64)
     } else if std.perf.steps() != 0u64 {
         block_fresh(bytes, 64u64)
@@ -1070,7 +1118,7 @@ priv fn pool_ring_alloc(bytes: u64) -> u64 {
 
 /// Zeroes `addr` only on the heap-fallback path (after the caller recorded it for rollback).
 priv fn pool_ring_zero_if_fallback(addr: u64, bytes: u64) {
-    if addr != 0u64 && (std.os.target_os() == 3u8 || std.perf.steps() != 0u64) {
+    if addr != 0u64 && (std.os.target() is .Horizon || std.os.target_os() == 3u8 || std.perf.steps() != 0u64) {
         for wi: u64 in 0u64..(bytes >> 3u64) { pool_st(addr + (wi << 3u64), 0u64) }
     }
 }
@@ -1078,7 +1126,9 @@ priv fn pool_ring_zero_if_fallback(addr: u64, bytes: u64) {
 /// Releases a ring returned by [[pool_ring_alloc]] (rollback, duplicate-race, and retired injector-growth paths).
 priv fn pool_ring_free(addr: u64, bytes: u64) {
     if addr == 0u64 { return }
-    if std.os.target_os() == 3u8 {
+    if std.os.target() is .Horizon {
+        rt_host_free(addr)
+    } else if std.os.target_os() == 3u8 {
         rt_host_free(addr)
     } else if std.perf.steps() != 0u64 {
         rt_host_free(addr)
@@ -1092,7 +1142,9 @@ priv fn pool_ring_free(addr: u64, bytes: u64) {
 priv fn pool_page() -> u64 {
     let have: u64 = rt_atomic_load_u64(root_at(ROOT_POOL_PAGE), 0u64);
     if have != 0u64 { return have }
-    let got: u64 = if std.os.target_os() == 2u8 {
+    let got: u64 = if std.os.target() is .Horizon {
+        provide { HorizonPoolSys } { HorizonPoolSys.calloc(1u64, POOL_PAGE_BYTES) }
+    } else if std.os.target_os() == 2u8 {
         win_opt_ptr_raw(provide { std.rt.WinRtSys } {
             std.rt.WinRtSys.virtual_alloc(std.Option.None, POOL_PAGE_BYTES, WIN_MEM_RESERVE | WIN_MEM_COMMIT, WIN_PAGE_READWRITE)
         })
@@ -1112,7 +1164,9 @@ priv fn pool_page() -> u64 {
     std.rt.atomic_store_at<u64>(got + POOL_HOOK_OFF, pool_hook_addr(), std.sync.Ordering.Release);
     let (old, won): (u64, bool) = std.rt.atomic_cas_at<u64>(root_at(ROOT_POOL_PAGE), 0u64, got, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
     if won { got } else {
-        if std.os.target_os() == 2u8 {
+        if std.os.target() is .Horizon {
+            provide { HorizonPoolSys } { HorizonPoolSys.free(got) }
+        } else if std.os.target_os() == 2u8 {
             let _ = provide { std.rt.WinRtSys } { std.rt.WinRtSys.virtual_free(win_opt_ptr(got), 0u64, WIN_MEM_RELEASE) };
         } else if std.os.target_os() != 3u8 {
             let _ = provide { std.rt.RtSys } { std.rt.RtSys.munmap(got, POOL_PAGE_BYTES) };
@@ -1184,7 +1238,9 @@ priv fn pool_slot_chunk_ready(page: u64, slot: u64) -> bool {
 pub fn pool_chunk_map_commit(page: u64, ci: u64) -> bool {
     if page == 0u64 || ci == 0u64 || ci >= POOL_MAX_CHUNKS { return false }
     if std.rt.atomic_load_at<u64>(page + POOL_CHUNKS_OFF + (ci << 3u64), std.sync.Ordering.Acquire) == 0u64 {
-        let raw: u64 = if std.os.target_os() == 2u8 {
+        let raw: u64 = if std.os.target() is .Horizon {
+            provide { HorizonPoolSys } { HorizonPoolSys.calloc(1u64, POOL_CHUNK_BYTES) }
+        } else if std.os.target_os() == 2u8 {
             match provide { std.rt.WinRtSys } {
                 std.rt.WinRtSys.virtual_alloc(std.Option.None, POOL_CHUNK_BYTES, WIN_MEM_RESERVE | WIN_MEM_COMMIT, WIN_PAGE_READWRITE)
             } {
@@ -1302,7 +1358,9 @@ priv fn pool_chunk_skip_mask(ci: u64, mask: u64, skip_slot: u64) -> u64 {
 }
 @overflow(wrap)
 priv fn pool_yield() {
-    if std.os.target_os() == 2u8 {
+    if std.os.target() is .Horizon {
+        provide { ThreadHorizonSys } { ThreadHorizonSys.svcSleepThread(0i64) }
+    } else if std.os.target_os() == 2u8 {
         let _ = provide { std.rt.WinRtSys } { std.rt.WinRtSys.switch_to_thread() }
     } else if std.os.target_os() != 3u8 {
         let _ = provide { ThreadSys } { ThreadSys.yield_now() }
@@ -1717,6 +1775,10 @@ pub fn cpu_count() -> u64 {
         return fresh
     } else if std.os.target_os() == 3u8 {
         return 1u64
+    } else if std.os.target_os() == 4u8 {
+        // Horizon OS exposes four application cores; libnx has no sysconf/sched_getaffinity.
+        pool_st(root_at(ROOT_POOL_CPUS), 4u64);
+        return 4u64
     }
     let granted: u64 = affinity_cpus();
     let key: i32 = if std.os.linux() { 84i32 } else { 58i32 };
@@ -2960,7 +3022,7 @@ pub fn pool_reap_one_retired(page: u64) -> bool {
     }
     let os: u8 = std.os.target_os();
     if os < 2 {
-        let me: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+        let me: u64 = thread_self_handle();
         if h == me {
             let _ = pool_retired_push(page, h);
             return false
@@ -2971,6 +3033,16 @@ pub fn pool_reap_one_retired(page: u64) -> bool {
             break r
         };
         if rc == 0 || rc == std.os.ESRCH { return true }
+        let _ = pool_retired_push(page, h);
+        false
+    } else if os == 4 {
+        let t: ThreadPtr = ThreadPtr.Raw { addr: h };
+        let waited: u32 = provide { ThreadHorizonSys } { ThreadHorizonSys.threadWaitForExit(t) };
+        if waited == 0u32 {
+            let _ = provide { ThreadHorizonSys } { ThreadHorizonSys.threadClose(t) };
+            rt_free_host(h);
+            return true
+        }
         let _ = pool_retired_push(page, h);
         false
     } else if os == 2 {
@@ -3062,7 +3134,7 @@ priv fn pool_thread_exit_hook(page: u64, owes: bool) {
     // This thread's own creation handle (a pool-created Windows thread), taken exactly once.
     let wh: u64 = if os == 2 { tls_get(TLS_WIN_THREAD_HANDLE) } else { 0 };
     if wh != 0 { tls_set(TLS_WIN_THREAD_HANDLE, 0) }
-    if real && os <= 2 {
+    if real && (os <= 2 || os == 4) {
         // Exits are serialized from the reap through the push: every handle in the ring belongs to
         // a thread past its own reap (it only notifies and exits after unlocking), so this join can
         // never wait on a thread joining this one, and a concurrent exit always finds this thread's
@@ -3081,6 +3153,7 @@ priv fn pool_thread_exit_hook(page: u64, owes: bool) {
             if wh != 0 { let _ = provide { std.rt.WinKernelSys } { std.rt.WinKernelSys.close_handle(wh) }; }
             return ()
         }
+        if os == 4 { return () }
     } else if os == 2 {
         if wh != 0 { let _ = provide { std.rt.WinKernelSys } { std.rt.WinKernelSys.close_handle(wh) }; }
         if owes { pool_budget_release(page, 1) }
@@ -3092,7 +3165,7 @@ priv fn pool_thread_exit_hook(page: u64, owes: bool) {
     }
     // POSIX with no handle in the ring: detach. A unit owed on a real page stays charged (a ring
     // that stayed full: the thread may still run); on a synthetic page it is returned at once.
-    let h: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+    let h: u64 = thread_self_handle();
     provide { ThreadSys } { let _ = ThreadSys.detach(thread_ptr(h)) };
     if owes && !real { pool_budget_release(page, 1) }
 }
@@ -3126,8 +3199,12 @@ priv fn pool_exit_reap_unlock(page: u64) {
 priv fn pool_exit_push_self(page: u64, wh: u64) -> bool {
     let os: u8 = std.os.target_os();
     if os < 2 {
-        let h: u64 = provide { ThreadSys } { ThreadSys.self_id() };
+        let h: u64 = thread_self_handle();
         pool_retired_push_or_make_room(page, h)
+    } else if os == 4 {
+        let self_t: ThreadPtr = provide { ThreadHorizonSys } { ThreadHorizonSys.threadGetSelf() };
+        let addr: u64 = match self_t { ThreadPtr.Raw { addr } => addr };
+        pool_retired_push_or_make_room(page, addr)
     } else if os == 2 {
         wh != 0 && pool_retired_push_or_make_room(page, wh)
     } else {
@@ -5635,11 +5712,40 @@ pub fn pool_win_create_and_commit(
 pub fn pool_posix_create_and_commit(
     attr_a: u64, entry_a: u64, arg_a: u64, created_a: u64, pub_page: u64, pub_slot: u64,
 ) -> bool {
-    if std.os.target_os() >= 2u8 { return false }
-    let tid: u64 = 0u64;
-    let attrs = std.Option<ThreadPtr>.Some { value: ThreadPtr.Raw { addr: attr_a } };
-    let ok: bool = provide { ThreadSys } {
-        ThreadSys.create(mut tid, attrs, ThreadPtr.Raw { addr: entry_a }, ThreadPtr.Raw { addr: arg_a }) == 0
+    let ok: bool = if std.os.target() is .Horizon {
+        let t: ThreadPtr = ThreadPtr.Raw { addr: attr_a };
+        let created: u32 = provide { ThreadHorizonSys } {
+            ThreadHorizonSys.threadCreate(
+                t,
+                ThreadPtr.Raw { addr: entry_a },
+                ThreadPtr.Raw { addr: arg_a },
+                Option.None,
+                WORKER_STACK_BYTES,
+                HORIZON_THREAD_PRIO,
+                HORIZON_THREAD_CPUID,
+            )
+        };
+        if created != 0u32 {
+            rt_free_host(attr_a);
+            false
+        } else {
+            let started: u32 = provide { ThreadHorizonSys } { ThreadHorizonSys.threadStart(t) };
+            if started != 0u32 {
+                let _ = provide { ThreadHorizonSys } { ThreadHorizonSys.threadClose(t) };
+                rt_free_host(attr_a);
+                false
+            } else {
+                true
+            }
+        }
+    } else if std.os.target_os() >= 2u8 {
+        false
+    } else {
+        let tid: u64 = 0u64;
+        let attrs = std.Option<ThreadPtr>.Some { value: ThreadPtr.Raw { addr: attr_a } };
+        provide { ThreadSys } {
+            ThreadSys.create(mut tid, attrs, ThreadPtr.Raw { addr: entry_a }, ThreadPtr.Raw { addr: arg_a }) == 0
+        }
     };
     if ok {
         // The thread stays joinable: it detaches itself or hands its handle to a reaper
@@ -5670,6 +5776,19 @@ priv fn spawn_worker_raw_publish(arg: u64, pub_page: u64, pub_slot: u64, created
         pool_win_create_and_commit(entry, arg, created_a, pub_page, pub_slot)
     } else if std.os.target_os() == 3u8 {
         false
+    } else if std.os.target() is .Horizon {
+        if false { let _ = pool_thread_entry(0); () }
+        let t_mem: u64 = rt_alloc_host(HORIZON_THREAD_BYTES);
+        if t_mem == 0u64 { return false }
+        rt_store_u64(t_mem, 0u64, 0u64);
+        rt_store_u64(t_mem, 8u64, 0u64);
+        rt_store_u64(t_mem, 16u64, 0u64);
+        rt_store_u64(t_mem, 24u64, 0u64);
+        rt_store_u64(t_mem, 32u64, 0u64);
+        rt_store_u64(t_mem, 40u64, 0u64);
+        rt_store_u64(t_mem, 48u64, 0u64);
+        let entry: u64 = std.ffi.CFn.raw(provide { PoolSys } { PoolSys.entry() });
+        pool_posix_create_and_commit(t_mem, entry, arg, created_a, pub_page, pub_slot)
     } else {
         if false { let _ = pool_thread_entry(0); () }
         let storage: u64 = rt_alloc(THREAD_ATTR_BYTES);
@@ -10132,7 +10251,7 @@ priv fn block_token_out_addr(o: BlockTokenOut) -> u64 = @intrinsic("atomic_addr"
 /// callers skip it.
 @overflow(trap)
 pub fn enter_blocking(kind: BlockKind) -> BlockToken {
-    if std.os.target_os() == 3u8 || std.perf.steps() != 0u64 { return block_token_none() }
+    if std.os.target_os() >= 3u8 || std.perf.steps() != 0u64 { return block_token_none() }
     let out = BlockTokenOut {}
     let out_a = block_token_out_addr(out)
     let tok = enter_blocking_into(kind, out_a)
@@ -10221,25 +10340,28 @@ priv fn enter_blocking_impl(page: u64, kind: BlockKind) -> BlockToken {
 /// `compiler/llvm/unit/export.blood`.
 @c_fn("blood_rt_pool_hook") @overflow(wrap)
 pub fn pool_hook_entry(op: u64, page: u64, a: u64, b: u64, c: u64) -> u64 {
-    if page == 0u64 { return 0u64 }
-    if op == POOL_HOOK_ENTER {
-        if b == 0u64 { return 0u64 }
-        let kind: BlockKind = match a {
-            0u64 => .Readiness,
-            1u64 => .ContendedMutex,
-            _ => .Syscall,
-        };
-        let tok: BlockToken = enter_blocking_impl(page, kind);
-        rt_store_u64(b, 0u64, tok.page_id);
-        rt_store_u64(b, 8u64, tok.slot);
-        rt_store_u64(b, 16u64, tok.gen);
-    } else if op == POOL_HOOK_EXIT {
-        exit_blocking_impl(page, BlockToken { page_id: a, slot: b, gen: c });
-    } else if op == POOL_HOOK_THREAD_EXIT {
-        pool_slot0_release();
-        pool_worker_scrub_tid(page, pool_tid());
+    if page == 0u64 {
+        0u64
+    } else {
+        if op == POOL_HOOK_ENTER {
+            if b == 0u64 { return 0u64 }
+            let kind: BlockKind = match a {
+                0u64 => .Readiness,
+                1u64 => .ContendedMutex,
+                _ => .Syscall,
+            };
+            let tok: BlockToken = enter_blocking_impl(page, kind);
+            rt_store_u64(b, 0u64, tok.page_id);
+            rt_store_u64(b, 8u64, tok.slot);
+            rt_store_u64(b, 16u64, tok.gen);
+        } else if op == POOL_HOOK_EXIT {
+            exit_blocking_impl(page, BlockToken { page_id: a, slot: b, gen: c });
+        } else if op == POOL_HOOK_THREAD_EXIT {
+            pool_slot0_release();
+            pool_worker_scrub_tid(page, pool_tid());
+        }
+        0u64
     }
-    0u64
 }
 
 /// Takes back the runnable token [[enter_blocking]] gave, without waiting for one: a carrier sheds
@@ -10252,7 +10374,7 @@ pub fn pool_hook_entry(op: u64, page: u64, a: u64, b: u64, c: u64) -> u64 {
 pub fn exit_blocking(tok: BlockToken) {
     let raw_slot: u64 = tok.slot & (BLK_TOKEN_PASSIVE_BIT ^ 0xFFFF_FFFF_FFFF_FFFFu64);
     if raw_slot == 0u64 || raw_slot > POOL_MAX_SLOTS || (tok.gen & 1u64) == 0u64 { return () }
-    if std.os.target_os() == 3u8 || std.perf.steps() != 0u64 { return () }
+    if std.os.target_os() >= 3u8 || std.perf.steps() != 0u64 { return () }
     let page: u64 = rt_atomic_load_u64(root_at(ROOT_POOL_PAGE), 0u64);
     if page == 0u64 { return () }
     let fp: u64 = std.rt.atomic_load_at<u64>(page + POOL_HOOK_OFF, std.sync.Ordering.Acquire);

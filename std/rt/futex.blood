@@ -5,7 +5,7 @@ namespace std.rt;
 /// `os_sync_wait_on_address_with_timeout` (libSystem, macOS 14.4+ / iOS 17.4+ / tvOS 17.4+ /
 /// visionOS 1.1+ / watchOS 10.4+), and POSIX `nanosleep` for the bounded backoff used when a
 /// native timed wait is absent or fails persistently.
-@target(os: "linux", os: "macos")
+@target(os: "linux", os: "macos", os: "horizon")
 priv shareable extern service WaitSys {
     @target(os: "linux") fn futex_wait(
         nr: i64,
@@ -24,7 +24,7 @@ priv shareable extern service WaitSys {
         clockid: u32,
         timeout_ns: u64,
     ) -> i32 = "os_sync_wait_on_address_with_timeout"
-    @target(os: "linux", os: "macos") fn nanosleep(mut req: std.os.Timespec, mut rem: std.os.Timespec) -> i32 = "nanosleep";
+    @target(os: "linux", os: "macos", os: "horizon") fn nanosleep(mut req: std.os.Timespec, mut rem: std.os.Timespec) -> i32 = "nanosleep";
 }
 
 /// Timed futex / Darwin `os_sync_wait_on_address_with_timeout` constants.

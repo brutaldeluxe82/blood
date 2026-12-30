@@ -357,7 +357,7 @@ priv fn write_stdio_no_sigpipe(output: StdioOutput, bytes: [u8]) fails { std.sys
 }
 
 /// Terminal-query call `std.sys.SystemStdio.is_tty` makes (`isatty(3)`).
-@target(os = "linux", os = "macos", os = "wasm")
+@target(os = "linux", os = "macos", os = "wasm", os = "horizon")
 priv shareable extern service std.sys.StdioSys {
     fn isatty(fd: i32) -> i32 = "isatty";
 }

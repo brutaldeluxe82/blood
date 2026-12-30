@@ -2,6 +2,18 @@
 /// symlink operations (`readlinkat`, `symlinkat`, `symlink`), and timestamp setters (`futimens`, `utimensat`, `utimens`).
 namespace std;
 
+priv fn horizon_path_str(path: [u8]) -> str fails { std.os.Errno } {
+    if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+    if std.bytes.find_byte(path, 0u64, path.len, 0u8) < path.len {
+        fail std.os.Errno { code: std.os.EINVAL }
+    };
+    try {
+        std.bytes.to_str(path)?
+    } catch {
+        std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL },
+    }
+}
+
 priv fn strict_win_path_str(path: [u8]) -> str fails { std.os.Errno } {
     if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
     let hit: u64 = std.bytes.find_byte(path, 0u64, path.len, 0u8)
@@ -16,26 +28,50 @@ priv fn strict_win_path_str(path: [u8]) -> str fails { std.os.Errno } {
 /// Opens raw OS-byte `path` (supporting arbitrary non-UTF-8 POSIX filenames) with `flags` and
 /// permission bits `mode` (`O_CLOEXEC` forced), rejecting embedded NUL bytes with `EINVAL`.
 pub fn std.os.open_bytes(path: [u8], flags: i32, mode: u32) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
-    if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
-    wrap_fd_raw(openat_slice_raw(std.os.AT_FDCWD, path, flags, mode)?)
+    if std.os.target() is .Horizon {
+        std.os.open(horizon_path_str(path)?, flags, mode)?
+    } else {
+        if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+        wrap_fd_raw(openat_slice_raw(std.os.AT_FDCWD, path, flags, mode)?)
+    }
 }
 
 /// `stat`s raw OS-byte `path` (following symlinks).
 pub fn std.os.stat_bytes(path: [u8]) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
-    if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
-    let st: std.sys.CStat = std.sys.zero_stat()
-    fstatat_slice_raw(std.os.AT_FDCWD, path, mut st, 0)?
-    st
+    if std.os.target() is .Horizon {
+        std.os.lstat(horizon_path_str(path)?)?
+    } else {
+        if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+        let st: std.sys.CStat = std.sys.zero_stat()
+        fstatat_slice_raw(std.os.AT_FDCWD, path, mut st, 0)?
+        st
+    }
 }
 
 /// `lstat`s raw OS-byte `path` into `st` without following symlinks: `0`, or the `errno`.
 pub fn std.os.lstat_bytes_code(path: [u8], mut st: std.sys.CStat) -> i32 needs { std.os.Libc } {
     if path.len == 0u64 { return std.os.ENOENT }
-    try {
-        fstatat_slice_raw(std.os.AT_FDCWD, path, mut st, std.os.AT_SYMLINK_NOFOLLOW)?
-        0
-    } catch {
-        std.os.Errno { code } => code,
+    if std.os.target() is .Horizon {
+        let sp: str = try {
+            horizon_path_str(path)?
+        } catch {
+            std.os.Errno { code } => return code,
+        };
+        try {
+            provide { std.sys.FsSys } {
+                retry_eintr<i32>({ => try std.sys.FsSys.lstat(sp, mut st) })?
+            };
+            0i32
+        } catch {
+            std.os.Errno { code } => code,
+        }
+    } else {
+        try {
+            fstatat_slice_raw(std.os.AT_FDCWD, path, mut st, std.os.AT_SYMLINK_NOFOLLOW)?
+            0
+        } catch {
+            std.os.Errno { code } => code,
+        }
     }
 }
 
@@ -49,8 +85,12 @@ pub fn std.os.lstat_bytes(path: [u8]) -> std.sys.CStat needs { std.os.Libc } fai
 
 /// Unlinks raw OS-byte `path` without following symlinks.
 pub fn std.os.unlink_bytes(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
-    unlinkat_slice_raw(std.os.AT_FDCWD, path, 0)?
+    if std.os.target() is .Horizon {
+        std.os.unlink(horizon_path_str(path)?)?
+    } else {
+        if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+        unlinkat_slice_raw(std.os.AT_FDCWD, path, 0)?
+    }
 }
 
 /// Unlinks raw OS-byte `path` on an error cleanup path, ignoring secondary errors.
@@ -60,48 +100,68 @@ pub fn std.os.unlink_bytes_quiet(path: [u8]) needs { std.os.Libc } {
 
 /// Removes empty directory at raw OS-byte `path`.
 pub fn std.os.rmdir_bytes(path: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
-    unlinkat_slice_raw(std.os.AT_FDCWD, path, std.os.AT_REMOVEDIR)?
+    if std.os.target() is .Horizon {
+        let sp: str = horizon_path_str(path)?
+        let _ = provide { std.sys.FsSys } {
+            retry_eintr<i32>({ => try std.sys.FsSys.rmdir(sp) })?
+        };
+    } else {
+        if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+        unlinkat_slice_raw(std.os.AT_FDCWD, path, std.os.AT_REMOVEDIR)?
+    }
 }
 
 /// Creates directory at raw OS-byte `path` with permission bits `mode`.
 pub fn std.os.mkdir_bytes(path: [u8], mode: u32) needs { std.os.Libc } fails { std.os.Errno } {
     if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
-    if std.os.target() is .Windows {
+    if std.os.target() is .Horizon {
+        let sp: str = horizon_path_str(path)?
+        let _ = provide { std.sys.FsSys } {
+            retry_eintr<i32>({ => try std.sys.FsSys.mkdir(sp, mode) })?
+        };
+    } else if std.os.target() is .Windows {
         std.rt.win_mkdir_at(std.os.AT_FDCWD, path)?
-        return
+    } else {
+        with_cpath_bytes<()>(path, |p: RawCPath| -> () {
+            mkdirat_cpath_raw(std.os.AT_FDCWD, p, mode)?
+        })?
     }
-    with_cpath_bytes<()>(path, |p: RawCPath| -> () {
-        mkdirat_cpath_raw(std.os.AT_FDCWD, p, mode)?
-    })?
 }
 
 /// Hard-links raw OS-byte `from` to `to`, failing `EEXIST` when `to` already exists.
 pub fn std.os.link_bytes(from: [u8], to: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     if from.len == 0u64 || to.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
-    if std.os.target() is .Windows {
+    if std.os.target() is .Horizon {
+        let fs: str = horizon_path_str(from)?
+        let ts: str = horizon_path_str(to)?
+        let _ = provide { std.sys.FsSys } {
+            retry_eintr<i32>({ => try std.sys.FsSys.link(fs, ts) })?
+        };
+    } else if std.os.target() is .Windows {
         std.rt.win_link_at(std.os.AT_FDCWD, from, std.os.AT_FDCWD, to)?
-        return
+    } else {
+        let b1: std.bytes.Bytes = heap_cpath_buf(from)?
+        let b2: std.bytes.Bytes = heap_cpath_buf(to)?
+        linkat_cpath_raw(std.os.AT_FDCWD, cpath_in_bytes(b1, 0u64, from.len)?, std.os.AT_FDCWD, cpath_in_bytes(b2, 0u64, to.len)?, 0)?
+        if b1.byte(from.len) != 0u8 || b2.byte(to.len) != 0u8 { fail std.os.Errno { code: std.os.EINVAL } }
     }
-    let b1: std.bytes.Bytes = heap_cpath_buf(from)?
-    let b2: std.bytes.Bytes = heap_cpath_buf(to)?
-    linkat_cpath_raw(std.os.AT_FDCWD, cpath_in_bytes(b1, 0u64, from.len)?, std.os.AT_FDCWD, cpath_in_bytes(b2, 0u64, to.len)?, 0)?
-    if b1.byte(from.len) != 0u8 || b2.byte(to.len) != 0u8 { fail std.os.Errno { code: std.os.EINVAL } }
 }
 
 /// Atomically renames raw OS-byte `from` over `to`.
 pub fn std.os.rename_bytes(from: [u8], to: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     if from.len == 0u64 || to.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
-    if std.os.target() is .Windows | .Wasm {
+    if std.os.target() is .Horizon {
+        std.os.rename(horizon_path_str(from)?, horizon_path_str(to)?)?
+    } else if std.os.target() is .Windows | .Wasm {
         let fs: str = strict_win_path_str(from)?
         let ts: str = strict_win_path_str(to)?
         std.os.rename(fs, ts)?
-        return
+    } else {
+        let b1: std.bytes.Bytes = heap_cpath_buf(from)?
+        let b2: std.bytes.Bytes = heap_cpath_buf(to)?
+        renameat_cpath_raw(std.os.AT_FDCWD, cpath_in_bytes(b1, 0u64, from.len)?, std.os.AT_FDCWD, cpath_in_bytes(b2, 0u64, to.len)?)?
+        if b1.byte(from.len) != 0u8 || b2.byte(to.len) != 0u8 { fail std.os.Errno { code: std.os.EINVAL } }
     }
-    let b1: std.bytes.Bytes = heap_cpath_buf(from)?
-    let b2: std.bytes.Bytes = heap_cpath_buf(to)?
-    renameat_cpath_raw(std.os.AT_FDCWD, cpath_in_bytes(b1, 0u64, from.len)?, std.os.AT_FDCWD, cpath_in_bytes(b2, 0u64, to.len)?)?
-    if b1.byte(from.len) != 0u8 || b2.byte(to.len) != 0u8 { fail std.os.Errno { code: std.os.EINVAL } }
 }
 
 /// Reads the target of symbolic link `name` relative to `dir` (`readlinkat(2)`) into `buf`,
@@ -151,6 +211,9 @@ pub fn std.os.symlink(target: str, link: str) needs { std.os.Libc } fails { std.
     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } }
     if std.os.target() is .Wasm { fail std.os.Errno { code: std.os.ENOSYS } }
     if target.len == 0u64 || link.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+    if std.os.target() is .Horizon {
+        provide { std.sys.FsSys } { std.sys.FsSys.symlink(target, link)?; return }
+    }
     let b1: std.bytes.Bytes = heap_cpath_buf(target)?
     let b2: std.bytes.Bytes = heap_cpath_buf(link)?
     symlinkat_cpath_raw(cpath_in_bytes(b1, 0u64, target.len)?, std.os.AT_FDCWD, cpath_in_bytes(b2, 0u64, link.len)?)?

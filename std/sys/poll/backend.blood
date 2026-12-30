@@ -1,6 +1,12 @@
 /// Linux `epoll` and Darwin `kqueue` readiness helpers and cancellable wait slicing.
 namespace std.sys;
 
+/// libnx/newlib `poll(2)` over an array of `HorizonPollFd` (8-byte entries).
+@target(os: "horizon")
+pub shareable extern service std.sys.HorizonPollSys {
+    fn poll(fds_addr: u64, nfds: u32, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
+}
+
 /// Whether `errno` from a raw Linux `syscall(2)` means the kernel or seccomp filter refuses it
 /// (`ENOSYS` on older kernels, `EPERM` under restricted seccomp allowlists).
 priv fn std.is_linux_syscall_unsupported(errno: i32) -> bool {
@@ -431,6 +437,8 @@ priv fn poll_open_raw() -> i32 fails { std.sys.IoError } {
                 if got is std.Option.Some { value } { break value } else { continue(tries + 1) }
             }
         }
+    } else if std.os.target() is .Horizon {
+        0
     } else if std.os.target() is .MacOs {
         provide { std.os.KqueueSys, std.os.Libc } {
             loop (tries: u64 = 0) {
@@ -800,22 +808,173 @@ fn darwin_register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interes
     darwin_add(mut p, fd, token, interest)
 }
 
+priv fn horizon_find(p: std.sys.Poller, fd: i32) -> Option<u64> {
+    for i: u64 in 0..p.regs.len() {
+        if p.regs[i].fd == fd { return .Some { value: i } }
+    }
+    .None
+}
+
+priv fn horizon_events(interest: std.sys.Interest) -> i16 {
+    let ev: i16 = 0
+    if interest.contains(.Readable) { ev = ev | std.os.POLLIN }
+    if interest.contains(.Writable) { ev = ev | std.os.POLLOUT }
+    ev
+}
+
+priv fn horizon_register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+    match horizon_find(p, fd) {
+        .Some(_) => fail std.sys.io(std.sys.IoKind.Exists, ""),
+        .None => {
+            p.regs.push(std.sys.PollReg { fd, token, interest, ready: std.sys.ReadySet.empty() })
+            p.hzn_fds.push(std.sys.HorizonPollFd { fd, events: horizon_events(interest), revents: 0i16 })
+        },
+    }
+}
+
+priv fn horizon_modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+    match horizon_find(p, fd) {
+        .None => fail std.sys.io(std.sys.IoKind.NotFound, ""),
+        .Some { value: at } => {
+            let old = p.regs[at]
+            p.regs[at] = std.sys.PollReg { fd: old.fd, token, interest, ready: old.ready }
+            p.hzn_fds[at] = std.sys.HorizonPollFd { fd, events: horizon_events(interest), revents: 0i16 }
+        },
+    }
+}
+
+priv fn horizon_deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+    match horizon_find(p, fd) {
+        .None => (),
+        .Some { value: at } => {
+            let _ = try { let _r = p.regs.remove(at)?; () } catch { std.NotFound {} => () };
+            let _ = try { let _f = p.hzn_fds.remove(at)?; () } catch { std.NotFound {} => () };
+        },
+    }
+}
+
+priv fn horizon_poll_fds_addr(s: [std.sys.HorizonPollFd]) -> u64 = @intrinsic("rt_slice_ptr")
+
+priv fn horizon_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 needs { std.sys.HorizonPollSys } fails { std.sys.IoError } {
+    poll_clear_wait_status(mut p)
+    let start_ns: u64 = std.rt.monotonic_ns()
+    let n: u64 = p.regs.len()
+    loop {
+        // Drain a user Waker or cancellation flag before blocking.
+        if p.wake_cell != 0u64 {
+            let cell = p.wake_cell
+            let user: bool = wake_consume(cell)
+            if user {
+                out.push(std.sys.PollEvent {
+                    token: std.sys.Token { raw: wake_cell_token(cell) },
+                    readable: true,
+                    writable: false,
+                    hangup: false,
+                    error: false,
+                })
+                return out.len()
+            }
+            if std.rt.cancel_scope_state() != std.rt.CANCEL_SCOPE_NONE { return 0 }
+        }
+        let left: Option<u64> = match timeout_ns {
+            .None => .None,
+            .Some(total) => {
+                let now = std.rt.monotonic_ns()
+                let elapsed = if now > start_ns { now - start_ns } else { 0u64 }
+                if elapsed >= total {
+                    p.timed_out_ns = poll_served_cap_ns(timeout_ns)
+                    return 0
+                }
+                .Some { value: total - elapsed }
+            },
+        }
+        let cap_ns: u64 = if p.wake_cell != 0u64 { 10_000_000u64 } else { 0u64 }
+        let slice: Option<u64> = match left {
+            .None => if cap_ns == 0u64 { .None } else { .Some { value: cap_ns } },
+            .Some { value: rem } => if cap_ns != 0u64 && cap_ns < rem { .Some { value: cap_ns } } else { .Some { value: rem } },
+        }
+        let ms: i32 = match slice {
+            .None => -1,
+            .Some { value: ns } => {
+                let m: i32 = poll_timeout_ms(.Some { value: ns })
+                if m <= 0i32 { 1i32 } else { m }
+            },
+        }
+        for i: u64 in 0..n { p.hzn_fds[i] = std.sys.HorizonPollFd { fd: p.hzn_fds[i].fd, events: p.hzn_fds[i].events, revents: 0i16 } }
+        let fds: [std.sys.HorizonPollFd] = std.buf.slice_mut<std.sys.HorizonPollFd>(mut p.hzn_fds.items, 0u64, n)
+        let rc: i32 = try {
+            provide { std.sys.HorizonPollSys } {
+                std.sys.HorizonPollSys.poll(horizon_poll_fds_addr(fds), n.to_u32(), ms)?
+            }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, ""),
+        }
+        if rc > 0i32 {
+            for i: u64 in 0..n {
+                let re: i16 = p.hzn_fds[i].revents
+                if re != 0i16 {
+                    // libnx/newlib poll.h: POLLIN=0x1, POLLOUT=0x4, POLLERR=0x8, POLLHUP=0x10,
+                    // POLLNVAL=0x20, POLLRDNORM=0x40. Match the epoll/kqueue mapping: an invalid
+                    // or errored descriptor is failed; a hangup is also readable (read yields EOF).
+                    let failed: bool = (re & (std.os.POLLERR | 0x20i16)) != 0i16
+                    let hangup: bool = (re & std.os.POLLHUP) != 0i16
+                    out.push(std.sys.PollEvent {
+                        token: p.regs[i].token,
+                        readable: (re & (std.os.POLLIN | 0x40i16)) != 0i16 || failed || hangup,
+                        writable: (re & std.os.POLLOUT) != 0i16 || failed,
+                        hangup,
+                        error: failed,
+                    })
+                }
+            }
+            if out.len() > 0u64 { return out.len() }
+        }
+        if p.wake_cell != 0u64 {
+            let cell = p.wake_cell
+            let user: bool = wake_consume(cell)
+            if user {
+                out.push(std.sys.PollEvent {
+                    token: std.sys.Token { raw: wake_cell_token(cell) },
+                    readable: true,
+                    writable: false,
+                    hangup: false,
+                    error: false,
+                })
+                return out.len()
+            }
+            if std.rt.cancel_scope_state() != std.rt.CANCEL_SCOPE_NONE { return 0 }
+        }
+        if timeout_ns is .Some {
+            let now = std.rt.monotonic_ns()
+            let .Some { value: total } = timeout_ns else { return 0 }
+            let elapsed = if now > start_ns { now - start_ns } else { 0u64 }
+            if elapsed >= total {
+                p.timed_out_ns = poll_served_cap_ns(timeout_ns)
+                return 0
+            }
+        }
+    }
+}
+
 priv fn system_register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
     validate_poll_reg(fd, token, interest)?;
-    if std.os.target() is .Windows {
-        return win_poll_register(mut p, fd, token, interest)?
-    };
-    if wake_owns_fd(p.wake_cell, fd) {
-        fail std.sys.io(std.sys.IoKind.Invalid, "internal wake descriptor")
-    };
-    let code: i32 = if std.os.linux() {
-        provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_ADD, fd, token, interest) }
-    } else if std.os.target() is .MacOs {
-        provide { std.os.KqueueSys } { darwin_register(mut p, fd, token, interest) }
+    if std.os.target() is .Horizon {
+        horizon_register(mut p, fd, token, interest)?
+    } else if std.os.target() is .Windows {
+        win_poll_register(mut p, fd, token, interest)?
     } else {
-        std.os.ENOSYS
-    };
-    if code != 0 { fail std.sys.io_of(code, "") }
+        if wake_owns_fd(p.wake_cell, fd) {
+            fail std.sys.io(std.sys.IoKind.Invalid, "internal wake descriptor")
+        };
+        let code: i32 = if std.os.linux() {
+            provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_ADD, fd, token, interest) }
+        } else if std.os.target() is .MacOs {
+            provide { std.os.KqueueSys } { darwin_register(mut p, fd, token, interest) }
+        } else {
+            std.os.ENOSYS
+        };
+        if code != 0 { fail std.sys.io_of(code, "") }
+    }
 }
 
 /// Validates descriptor, readiness interest, and reserved-token checks shared by `register`
@@ -932,41 +1091,47 @@ fn darwin_modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest:
 /// stays armed and kept edge-triggered filters match Linux `epoll_ctl(EPOLL_CTL_MOD)`.
 priv fn system_modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
     validate_poll_reg(fd, token, interest)?;
-    if std.os.target() is .Windows {
-        return win_poll_modify(mut p, fd, token, interest)?
-    };
-    if wake_owns_fd(p.wake_cell, fd) {
-        fail std.sys.io(std.sys.IoKind.Invalid, "internal wake descriptor")
-    };
-    let code: i32 = if std.os.linux() {
-        provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_MOD, fd, token, interest) }
-    } else if std.os.target() is .MacOs {
-        provide { std.os.KqueueSys } { darwin_modify(mut p, fd, token, interest) }
+    if std.os.target() is .Horizon {
+        horizon_modify(mut p, fd, token, interest)?
+    } else if std.os.target() is .Windows {
+        win_poll_modify(mut p, fd, token, interest)?
     } else {
-        std.os.ENOSYS
-    };
-    if code != 0 { fail std.sys.io_of(code, "") }
+        if wake_owns_fd(p.wake_cell, fd) {
+            fail std.sys.io(std.sys.IoKind.Invalid, "internal wake descriptor")
+        };
+        let code: i32 = if std.os.linux() {
+            provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_MOD, fd, token, interest) }
+        } else if std.os.target() is .MacOs {
+            provide { std.os.KqueueSys } { darwin_modify(mut p, fd, token, interest) }
+        } else {
+            std.os.ENOSYS
+        };
+        if code != 0 { fail std.sys.io_of(code, "") }
+    }
 }
 
 /// Stops watching `fd`; a descriptor with no registration is not an error.
 priv fn system_deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
     if fd < 0 { fail std.sys.io_of(std.os.EBADF, "") };
-    if std.os.target() is .Windows {
-        return win_poll_deregister(mut p, fd)?
-    };
-    if wake_owns_fd(p.wake_cell, fd) {
-        fail std.sys.io(std.sys.IoKind.Invalid, "internal wake descriptor")
-    };
-    let code: i32 = if std.os.linux() {
-        provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_DEL, fd, std.sys.Token { raw: 0 }, std.sys.Interest.empty()) }
-    } else if std.os.target() is .MacOs {
-        let removed = provide { std.os.KqueueSys } { darwin_forget(p.fd, fd) }
-        if removed == 0 { let _ = p.darwin_regs.remove(fd) }
-        removed
+    if std.os.target() is .Horizon {
+        horizon_deregister(mut p, fd)?
+    } else if std.os.target() is .Windows {
+        win_poll_deregister(mut p, fd)?
     } else {
-        std.os.ENOSYS
-    };
-    if code != 0 && code != std.os.ENOENT { fail std.sys.io_of(code, "") }
+        if wake_owns_fd(p.wake_cell, fd) {
+            fail std.sys.io(std.sys.IoKind.Invalid, "internal wake descriptor")
+        };
+        let code: i32 = if std.os.linux() {
+            provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_DEL, fd, std.sys.Token { raw: 0 }, std.sys.Interest.empty()) }
+        } else if std.os.target() is .MacOs {
+            let removed = provide { std.os.KqueueSys } { darwin_forget(p.fd, fd) }
+            if removed == 0 { let _ = p.darwin_regs.remove(fd) }
+            removed
+        } else {
+            std.os.ENOSYS
+        };
+        if code != 0 && code != std.os.ENOENT { fail std.sys.io_of(code, "") }
+    }
 }
 
 /// Closes a system queue's kernel descriptor; a mock queue has none.
@@ -1021,9 +1186,11 @@ priv fn poll_timeout_finish(served: Option<u64>, timeout_ns: Option<u64>) -> Opt
 /// One kernel wait on a live system queue. Its kernel services come from [[std.sys.Poll.Live]]'s
 /// `wait`, whose own body must provide them: a layer is charged for the services it answers only
 /// when its body holds a `provide`, so moving that `provide` into a helper would make the layer free.
-priv fn system_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+priv fn system_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.sys.HorizonPollSys } fails { std.sys.IoError } {
     poll_clear_wait_status(mut p)
-    if std.os.linux() {
+    if std.os.target() is .Horizon {
+        horizon_wait(mut p, mut out, timeout_ns)?
+    } else if std.os.linux() {
         linux_wait(mut p, mut out, timeout_ns)?
     } else if std.os.target() is .MacOs {
         let intr: bool = false;
@@ -1079,7 +1246,7 @@ priv fn system_wait_rescued(
     mut p: std.sys.Poller,
     mut out: Vec<std.sys.PollEvent>,
     timeout_ns: Option<u64>,
-) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.sys.HorizonPollSys } fails { std.sys.IoError } {
     let state = std.rt.cancel_scope_state()
     if state == std.rt.CANCEL_SCOPE_NONE {
         let mode = poll_unscoped_mode(p.wake_cell, timeout_ns)
@@ -1111,7 +1278,7 @@ priv fn system_wait_cancelled(
     mut p: std.sys.Poller,
     mut out: Vec<std.sys.PollEvent>,
     timeout_ns: Option<u64>,
-) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.sys.HorizonPollSys } fails { std.sys.IoError } {
     let s = std.rt.pool_host_wait_slice_ns()
     let cap = if s == 0 { CANCEL_POLL_SLICE_NS } else { std.num.min(CANCEL_POLL_SLICE_NS, s) }
     let n = system_wait(mut p, mut out, poll_cap_ns(timeout_ns, cap))?
@@ -1263,7 +1430,7 @@ priv fn system_wait_loop(
     timeout_ns: Option<u64>,
     mode: PollMode,
     init: PollBudget,
-) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.sys.HorizonPollSys } fails { std.sys.IoError } {
     loop (b: PollBudget = init) {
         let s = std.rt.pool_host_wait_slice_ns()
         let wait_ns = poll_step_timeout(poll_budget_left(b), mode, s)

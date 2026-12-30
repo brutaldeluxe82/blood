@@ -175,7 +175,7 @@ pub fn thread_spawn_parts_addr(parts: ThreadSpawnParts) -> u64 = @intrinsic("ato
 pub fn thread_join_parts_addr(parts: ThreadJoinParts) -> u64 = @intrinsic("atomic_addr");
 priv fn thread_tid_out_addr(out: ThreadTidOut) -> u64 = @intrinsic("atomic_addr");
 
-@target(os: "linux", os: "macos")
+@target(os: "linux", os: "macos", os: "horizon")
 priv shareable extern service ThreadEntryPosixSys {
     @c_symbol("blood_rt_thread_entry") fn entry() -> std.ffi.CFn<u64>;
 }
@@ -297,6 +297,9 @@ priv fn thread_resolve_stack_bytes(requested: std.Option<u64>) -> std.Option<u64
     let align = thread_page_align(rt_page_bytes())
     if std.os.target() is .Windows {
         return thread_clamp_and_round(raw, THREAD_WIN_STACK_MIN, align)
+    }
+    if std.os.target() is .Horizon {
+        return thread_clamp_and_round(raw, THREAD_POSIX_STACK_MIN, HORIZON_THREAD_STACK_ALIGN)
     }
     let arch_min = if std.os.target() is .Linux && std.os.host_cpu() is .Aarch64 {
         THREAD_LINUX_ARM64_STACK_MIN
@@ -518,6 +521,59 @@ pub fn thread_posix_create(
     }
 }
 
+/// Allocates libnx `Thread` storage, calls `threadCreate`/`threadStart`, and commits `os_handle`
+/// and `SPAWN_PHASE_PUBLISHED` on success. Join waits and closes through [[ThreadHorizonSys]].
+@cold
+@overflow(wrap)
+pub fn thread_horizon_create(
+    entry_addr: u64,
+    cb: u64,
+    id: u64,
+    stack_bytes: u64,
+    parts_addr: u64,
+) -> ThreadSpawnResult {
+    if !(std.os.target() is .Horizon) {
+        return ThreadSpawnResult { cb: 0, id: 0, errno: std.os.ENOTSUP }
+    }
+    let t_mem: u64 = rt_alloc_host(HORIZON_THREAD_BYTES)
+    if t_mem == 0u64 { return thread_spawn_failed(std.os.ENOMEM) }
+    rt_store_u64(t_mem, 0u64, 0u64);
+    rt_store_u64(t_mem, 8u64, 0u64);
+    rt_store_u64(t_mem, 16u64, 0u64);
+    rt_store_u64(t_mem, 24u64, 0u64);
+    rt_store_u64(t_mem, 32u64, 0u64);
+    rt_store_u64(t_mem, 40u64, 0u64);
+    rt_store_u64(t_mem, 48u64, 0u64);
+    let t: ThreadPtr = ThreadPtr.Raw { addr: t_mem }
+    let rc: u32 = provide { ThreadHorizonSys } {
+        ThreadHorizonSys.threadCreate(
+            t,
+            ThreadPtr.Raw { addr: entry_addr },
+            ThreadPtr.Raw { addr: cb },
+            Option.None,
+            stack_bytes,
+            HORIZON_THREAD_PRIO,
+            HORIZON_THREAD_CPUID,
+        )
+    }
+    if rc != 0u32 {
+        rt_free_host(t_mem)
+        return thread_spawn_failed(std.os.EAGAIN)
+    }
+    let start_rc: u32 = provide { ThreadHorizonSys } { ThreadHorizonSys.threadStart(t) }
+    if start_rc != 0u32 {
+        let _ = provide { ThreadHorizonSys } { ThreadHorizonSys.threadClose(t) }
+        rt_free_host(t_mem)
+        return thread_spawn_failed(std.os.EAGAIN)
+    }
+    rt_store_u64(cb, THREAD_OS_HANDLE_OFF, t_mem)
+    rt_store_u64(cb, THREAD_OS_TID_OFF, t_mem)
+    if parts_addr != 0u64 {
+        rt_store_u64(parts_addr, SPAWN_PARTS_PHASE_OFF, SPAWN_PHASE_PUBLISHED)
+    }
+    ThreadSpawnResult { cb, id, errno: 0 }
+}
+
 /// Calls `CreateThread` with `STACK_SIZE_PARAM_IS_A_RESERVATION`, captures `GetLastError()`
 /// immediately on failure, and commits `os_handle`, `os_tid`, and `SPAWN_PHASE_PUBLISHED` on
 /// success with no intervening trap point.
@@ -643,6 +699,15 @@ pub fn thread_spawn_raw(
         }
         thread_release_staged(parts_addr)
         thread_spawn_failed(errno)
+    } else if std.os.target() is .Horizon {
+        if false { let _ = thread_entry(0) }
+        let entry_addr = std.ffi.CFn.raw(provide { ThreadEntryPosixSys } { ThreadEntryPosixSys.entry() })
+        let created = thread_horizon_create(entry_addr, cb, id, resolved_stack, parts_addr)
+        if created.cb != 0 {
+            return created
+        }
+        thread_release_staged(parts_addr)
+        created
     } else {
         if false { let _ = thread_entry(0) }
         let entry_addr = std.ffi.CFn.raw(provide { ThreadEntryPosixSys } { ThreadEntryPosixSys.entry() })
@@ -675,6 +740,9 @@ priv fn thread_win_set_description_fn() -> u64 {
 /// Applies the pre-encoded, NUL-terminated thread name at `name_addr` on a best-effort basis.
 @overflow(wrap)
 priv fn thread_apply_name(name_addr: u64) {
+    if std.os.target() is .Horizon {
+        return ()
+    }
     if std.os.target() is .Linux {
         provide { ThreadSys, ThreadNameLinuxSys } {
             let self_id = ThreadSys.self_id()
@@ -874,7 +942,14 @@ pub fn thread_join_reap(jparts_addr: u64) -> ThreadJoinReap {
     if std.os.target() is .Wasm { return .JoinFailed }
     let cb = rt_load_u64(jparts_addr, JOIN_PARTS_CB_OFF)
     let os_handle = rt_load_u64(cb, THREAD_OS_HANDLE_OFF)
-    if std.os.target() is .Windows {
+    if std.os.target() is .Horizon {
+        let t: ThreadPtr = ThreadPtr.Raw { addr: os_handle }
+        let waited: u32 = provide { ThreadHorizonSys } { ThreadHorizonSys.threadWaitForExit(t) }
+        let closed: u32 = provide { ThreadHorizonSys } { ThreadHorizonSys.threadClose(t) }
+        if waited != 0u32 { return .JoinFailed }
+        let _ = closed
+        rt_free_host(os_handle)
+    } else if std.os.target() is .Windows {
         let waited = provide { WinKernelSys } {
             WinKernelSys.wait_for_single_object(os_handle, WIN_WAIT_FOREVER)
         }
@@ -923,8 +998,11 @@ pub fn thread_join(jparts_addr: u64) -> (u64, u64) {
         return (0, 0)
     }
     // Root the strong `blood_rt_scope_unwind` definition so `TLS_UNWIND_CLEANUP_HEAD` runs in
-    // native libraries that join a handle without linking `std.tasks`.
-    if false { scope_unwind(0) }
+    // native libraries that join a handle without linking `std.tasks`. Horizon/WASM have no
+    // native unwind-cleanup path; keep the root out of their reachability graph.
+    if !(std.os.target() is .Horizon) && !(std.os.target() is .Wasm) {
+        if false { scope_unwind(0u64) }
+    }
     let cb = rt_load_u64(jparts_addr, JOIN_PARTS_CB_OFF)
     if cb == 0 {
         rt_trap(TRAP_ASSERTION_FAILED, 0)
@@ -946,7 +1024,7 @@ pub fn thread_join(jparts_addr: u64) -> (u64, u64) {
             }
         }
     } else {
-        let self_tid = provide { ThreadSys } { ThreadSys.self_id() }
+        let self_tid = thread_self_handle()
         // An unjoined joinable `pthread_t` cannot be recycled before `pthread_join`, and
         // `THREAD_DONE_OFF` is stored before thread-exit destructors run.
         if self_tid == os_tid {

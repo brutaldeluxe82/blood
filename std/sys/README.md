@@ -23,6 +23,7 @@
 - Processes and shell: `env.blood`, `sh.blood`, `read_pipe.blood`
 - Terminal: `color.blood`
 - Threads: `thread.blood` (`Threads`, `Thread<T>`, `ThreadId`; backed by `../rt/thread.blood`, excluded from `Host`)
+- Horizon platform: `horizon.blood` (controller rumble/power, CPU boost, battery/charging, operation mode, master volume; off-Horizon calls return `None`/`false`/`ENOSYS`)
 - Runtime and capabilities: `caps.blood`, `telemetry.blood`
 - Other top-level services and facades: `host.blood`, `poll.blood`, `process.blood`, `signals.blood`, `win_process.blood`
 

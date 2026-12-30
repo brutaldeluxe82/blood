@@ -204,7 +204,7 @@ pub shareable service std.sys.Fs default std.sys.SystemFs {
     /// overlapping the reserved sentinel byte `0x7FFF_FFFF_0000_0000` also fail with
     /// `IoKind.Invalid` (`EINVAL`). To test a whole-file lock without waiting, open the file again
     /// and lock that descriptor with `.ExclusiveNonBlocking`: `IoKind.WouldBlock` means someone
-    /// holds it.
+    /// holds it. Horizon's newlib has no `flock`/OFD lock implementation and fails `ENOSYS`.
     fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError };
     /// The size in bytes of the file open as `fd` (`fstat`).
     fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError };
@@ -261,23 +261,27 @@ pub shareable service std.sys.Fs default std.sys.SystemFs {
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError };
     /// Hard-links lossless `OsPath` `from` to `to`, failing `Exists` if `to` already exists.
     fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError };
-    /// Creates a symbolic link at `link` pointing to `target` (`symlinkat(2)` on POSIX). Fails
-    /// `ENOSYS` on Windows, WASM, and virtual layers unless overridden (implemented by
-    /// [[std.sys.MemFs]] and [[std.sys.SimFs]]).
+    /// Creates a symbolic link at `link` pointing to `target` (`symlinkat(2)` on POSIX, newlib
+    /// `symlink` on Horizon). Fails `ENOSYS` on Windows, WASM, and virtual layers unless
+    /// overridden (implemented by [[std.sys.MemFs]] and [[std.sys.SimFs]]); on Horizon, filesystems
+    /// whose devoptab has no symlink operation (FAT/exFAT) propagate their own error.
     fn symlink(_target: str, link: str) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSYS, link) }
     /// Creates directory at lossless `OsPath` `path` with permission bits `mode`.
     fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError };
     /// Flushes directory metadata at lossless `OsPath` `dir` (`""` means working directory `"."`).
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError };
     /// Maps regular file at lossless `OsPath` `path` read-only as a linear `std.ReadMap`.
+    /// Horizon has no `mmap(2)` in libnx/newlib and fails `ENOSYS`.
     fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap from {} fails { std.sys.IoError };
     /// Maps the regular file already open as `fd` read-only over that descriptor, without
     /// re-resolving any path (no TOCTOU): `SystemFs` maps it directly with one `fstat`, while
     /// `MemFs`/`SimFs` answer an owned point-in-time snapshot of the open descriptor's bytes.
+    /// Horizon fails `ENOSYS` (no `mmap(2)`).
     fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap from {} fails { std.sys.IoError };
     /// Maps the shared-memory regular file already open as `fd` read-only as an aliasing-safe
     /// `std.SharedReadMap`: another process may write the pages concurrently, so reads go only
     /// through bounds-checked atomic loads (`load_u32_le`, `load_u64_le`, `copy_out`).
+    /// Horizon fails `ENOSYS` (no `mmap(2)`).
     fn mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap from {} fails { std.sys.IoError };
     /// Reads once from `fd` onto the end of `into`, appending at most `max_bytes` bytes even when
     /// `into` holds more spare capacity. When `max_bytes == 0`, returns `0` immediately without
@@ -301,8 +305,8 @@ pub shareable service std.sys.Fs default std.sys.SystemFs {
     /// and may differ in kind (for example a regular file and a directory, or a file and a
     /// symbolic link). Exchanging an existing path with itself is a no-op; a missing path leaves
     /// the other untouched and fails `NotFound`. Never simulates exchange with a non-atomic
-    /// multi-step rename: [[std.sys.SystemFs]] fails `std.os.ENOTSUP` on Windows, `std.os.ENOSYS`
-    /// on WASM, and propagates unsupported-filesystem errors unchanged. Layers that do not
+    /// multi-step rename: [[std.sys.SystemFs]] fails `std.os.ENOTSUP` on Windows and Horizon,
+    /// `std.os.ENOSYS` on WASM, and propagates unsupported-filesystem errors unchanged. Layers that do not
     /// override this op fail `std.os.ENOTSUP`.
     fn exchange(_from: str, _to: str) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
@@ -312,21 +316,24 @@ pub shareable service std.sys.Fs default std.sys.SystemFs {
     /// on Windows). Because [[std.sys.Stat]] exposes only `modified`, [[std.sys.MemFs]] and
     /// [[std.sys.SimFs]] accept `atime` and store only `mtime`. Both virtual layers use a
     /// deterministic counter updated only by `set_times*`, not wall-clock writes or truncates.
-    /// Fails `ENOSYS` on WASM and on layers that do not override this op.
+    /// Horizon's newlib exposes only `utimes` (no `utimensat`): explicit and `Now` times work,
+    /// while a mixed `Omit` slot fails `ENOTSUP`. Fails `ENOSYS` on WASM and on layers that do not
+    /// override this op.
     fn set_times(path: str, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOSYS, path)
     }
     /// Sets access and modification timestamps on `path` without following a trailing symbolic link
     /// (`utimensat(AT_FDCWD, path, times, AT_SYMLINK_NOFOLLOW)` on POSIX; `FILE_FLAG_OPEN_REPARSE_POINT`
-    /// on Windows), so dangling symbolic links succeed. Fails `ENOSYS` on WASM and on layers that
-    /// do not override this op.
+    /// on Windows), so dangling symbolic links succeed. On Horizon, which lacks `lutimes`, this
+    /// fails `ENOTSUP`. Fails `ENOSYS` on WASM and on layers that do not override this op.
     fn set_times_nofollow(path: str, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOSYS, path)
     }
     /// Sets access and modification timestamps on open descriptor `fd` (`futimens(2)` on POSIX;
     /// `SetFileInformationByHandle(FileBasicInfo)` with a `ReOpenFile` fallback on Windows). Works
     /// on read-only and directory descriptors on POSIX, Windows, [[std.sys.MemFs]], and
-    /// [[std.sys.SimFs]]. Fails `ENOSYS` on WASM and on layers that do not override this op.
+    /// [[std.sys.SimFs]]. Horizon has no `futimens` and fails `ENOSYS`; use path-based
+    /// [[std.sys.Fs.set_times]]. Fails `ENOSYS` on WASM and on layers that do not override this op.
     fn set_times_fd(_fd: std.os.Fd, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOSYS, "")
     }
@@ -454,7 +461,67 @@ priv fn file_times_os(atime: std.sys.FileTime, mtime: std.sys.FileTime) -> std.o
     std.os.FileTimes { access: std.sys.file_time_to_timespec(atime), modified: std.sys.file_time_to_timespec(mtime) }
 }
 
+priv fn horizon_timeval_ns(ns: i64) -> (i64, i64) {
+    let q: i64 = ns / 1_000_000_000i64
+    let r: i64 = ns % 1_000_000_000i64
+    if r < 0i64 {
+        (q - 1i64, (r + 1_000_000_000i64) / 1000i64)
+    } else {
+        (q, r / 1000i64)
+    }
+}
+
+priv fn horizon_file_time_to_timeval(t: std.sys.FileTime, now_ns: i64) -> std.Option<(i64, i64)> {
+    match t {
+        std.sys.FileTime.Omit => std.Option.None,
+        std.sys.FileTime.Now => std.Option.Some { value: horizon_timeval_ns(now_ns) },
+        std.sys.FileTime.At { value } => std.Option.Some { value: horizon_timeval_ns(value.ns) },
+    }
+}
+
+priv fn system_set_times_horizon(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime, follow: bool) fails { std.sys.IoError } {
+    if !follow {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    };
+    if (atime is std.sys.FileTime.Omit) && (mtime is std.sys.FileTime.Omit) {
+        let st: std.sys.CStat = std.sys.zero_stat()
+        try {
+            provide { std.sys.FsSys } { std.sys.FsSys.lstat(path, mut st)?; () }
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+        }
+        return
+    };
+    if atime is std.sys.FileTime.Omit || mtime is std.sys.FileTime.Omit {
+        fail std.sys.io_of(std.os.ENOTSUP, path)
+    };
+    let now_ns: i64 = std.rt.wall_ns()
+    let (asec, ausec) = match horizon_file_time_to_timeval(atime, now_ns) {
+        std.Option.Some { value } => value,
+        std.Option.None => fail std.sys.io_of(std.os.ENOTSUP, path),
+    }
+    let (msec, musec) = match horizon_file_time_to_timeval(mtime, now_ns) {
+        std.Option.Some { value } => value,
+        std.Option.None => fail std.sys.io_of(std.os.ENOTSUP, path),
+    }
+    let tv: std.sys.HorizonTimevalPair = std.sys.HorizonTimevalPair {
+        access_sec: asec,
+        access_usec: ausec,
+        modified_sec: msec,
+        modified_usec: musec,
+    }
+    try {
+        provide { std.sys.HorizonUtimesSys } { std.sys.HorizonUtimesSys.utimes(path, mut tv)?; () }
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}
+
 priv fn system_set_times_path(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime, follow: bool) fails { std.sys.IoError } {
+    if std.os.target() is .Horizon {
+        system_set_times_horizon(path, atime, mtime, follow)?
+        return
+    };
     try {
         if std.os.target() is .Windows {
             std.rt.win_set_times_path(path, atime, mtime, follow)?
@@ -634,6 +701,9 @@ pub layer std.sys.SystemFs: std.sys.Fs {
     }
     fn resolve(path: str) -> str fails { std.sys.IoError } {
         if path.len == 0 { fail std.sys.io(std.sys.IoKind.NotFound, path) };
+        if std.os.target() is .Horizon {
+            return path.clone()
+        };
         if std.text.find_byte_in(path, 0, path.len, 0u8) < path.len {
             fail std.sys.io(std.sys.IoKind.Invalid, path)
         };
@@ -712,17 +782,21 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         }
     }
     fn remove_tree(path: str) fails { std.sys.IoError } {
-        let tok = fs_enter_blocking();
-        defer std.rt.exit_blocking(tok);
-        let failed_rel: Vec<Vec<u8>> = []
-        try {
-            provide { std.os.Libc } { remove_all_tracking(path, mut failed_rel)? }
-        } catch {
-            std.os.Errno { code } => {
-                let shown = remove_tree_error_path_in(
-                    std.path.host_flavor(), path, failed_rel.view_of(),
-                )
-                fail std.sys.io_of(code, shown)
+        if std.os.target() is .Horizon {
+            fail std.sys.io_of(std.os.ENOSYS, path)
+        } else {
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            let failed_rel: Vec<Vec<u8>> = []
+            try {
+                provide { std.os.Libc } { remove_all_tracking(path, mut failed_rel)? }
+            } catch {
+                std.os.Errno { code } => {
+                    let shown = remove_tree_error_path_in(
+                        std.path.host_flavor(), path, failed_rel.view_of(),
+                    )
+                    fail std.sys.io_of(code, shown)
+                }
             }
         }
     }
@@ -848,9 +922,13 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         (p, std.rt.temp_nonce(p, leaf))
     }
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
-        let tok = fs_enter_blocking();
-        defer std.rt.exit_blocking(tok);
-        provide { std.os.Libc, std.sys.SystemFs } { fs_copy_host(from, to, opts)? }
+        if std.os.target() is .Horizon {
+            fail std.sys.io_of(std.os.ENOSYS, from)
+        } else {
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            provide { std.os.Libc, std.sys.SystemFs } { fs_copy_host(from, to, opts)? }
+        }
     }
     fn native_fd(fd: std.os.Fd) -> std.Option<std.sys.NativeFileFd> {
         std.Option.Some { value: std.sys.NativeFileFd.from_host(fd) }
@@ -867,33 +945,85 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         }
     }
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
-        let tok = fs_enter_blocking();
-        defer std.rt.exit_blocking(tok);
-        try {
-            provide { std.os.Libc } { std.os.open_bytes(path.view_of(), std.sys.open_flags(how), mode)? }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            try {
+                provide { std.os.Libc } { std.os.open(sp, std.sys.open_flags(how), mode)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, sp),
+            }
+        } else {
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            try {
+                provide { std.os.Libc } { std.os.open_bytes(path.view_of(), std.sys.open_flags(how), mode)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+            }
         }
     }
     fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
-        let tok = fs_enter_blocking();
-        defer std.rt.exit_blocking(tok);
-        try {
-            provide { std.os.Libc } { std.os.read_file_bytes(path.view_of(), mut into)? }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            let code: i32 = provide { std.os.Libc } { read_code(sp, mut into) };
+            if code != 0 { fail io_of(code, sp) };
+        } else {
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            try {
+                provide { std.os.Libc } { std.os.read_file_bytes(path.view_of(), mut into)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+            }
         }
     }
     fn write_os(path: std.path.OsPath, bytes: std.Vec<u8>) fails { std.sys.IoError } {
-        let tok = fs_enter_blocking();
-        defer std.rt.exit_blocking(tok);
-        try {
-            provide { std.os.Libc } { std.os.save_atomic_bytes(path.view_of(), bytes.view_of())? }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            let code: i32 = provide { std.os.Libc } { write_atomic(sp, bytes) };
+            if code != 0 { fail io_of(code, sp) };
+        } else {
+            let tok = fs_enter_blocking();
+            defer std.rt.exit_blocking(tok);
+            try {
+                provide { std.os.Libc } { std.os.save_atomic_bytes(path.view_of(), bytes.view_of())? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+            }
         }
     }
     fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            let st: std.sys.CStat = try {
+                provide { std.os.Libc } { std.os.lstat(sp)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, sp),
+            };
+            return std.sys.stat_meta(st)
+        };
         let st: std.sys.CStat = try {
             provide { std.os.Libc } { std.os.lstat_bytes(path.view_of())? }
         } catch {
@@ -902,6 +1032,19 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         std.sys.stat_meta(st)
     }
     fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            let st: std.sys.CStat = try {
+                provide { std.os.Libc } { std.os.lstat(sp)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, sp),
+            };
+            return std.sys.stat_meta(st)
+        };
         let st: std.sys.CStat = try {
             provide { std.os.Libc } { std.os.stat_bytes(path.view_of())? }
         } catch {
@@ -910,30 +1053,89 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         std.sys.stat_meta(st)
     }
     fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } {
-        try {
-            provide { std.os.Libc } { std.os.exists_bytes(path.view_of())? }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            try {
+                provide { std.os.Libc } { std.os.exists(sp)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, sp),
+            }
+        } else {
+            try {
+                provide { std.os.Libc } { std.os.exists_bytes(path.view_of())? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+            }
         }
     }
     fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } {
-        let code: i32 = provide { std.os.Libc } { remove_code_bytes(path.view_of()) };
-        if code != 0 {
-            fail std.sys.io_of(code, path.display_safe())
-        };
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            let code: i32 = provide { std.os.Libc } { remove_code(sp) };
+            if code != 0 { fail std.sys.io_of(code, sp) };
+        } else {
+            let code: i32 = provide { std.os.Libc } { remove_code_bytes(path.view_of()) };
+            if code != 0 {
+                fail std.sys.io_of(code, path.display_safe())
+            };
+        }
     }
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        try {
-            provide { std.os.Libc } { std.os.rename_bytes(from.view_of(), to.view_of())? }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, from.display_safe()),
+        if std.os.target() is .Horizon {
+            let fs: str = try {
+                std.bytes.to_str(from.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, from.display_safe()),
+            };
+            let ts: str = try {
+                std.bytes.to_str(to.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, to.display_safe()),
+            };
+            try {
+                provide { std.os.Libc } { std.os.rename(fs, ts)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, fs),
+            }
+        } else {
+            try {
+                provide { std.os.Libc } { std.os.rename_bytes(from.view_of(), to.view_of())? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, from.display_safe()),
+            }
         }
     }
     fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        try {
-            provide { std.os.Libc } { std.os.link_bytes(from.view_of(), to.view_of())? }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, to.display_safe()),
+        if std.os.target() is .Horizon {
+            let fs: str = try {
+                std.bytes.to_str(from.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, from.display_safe()),
+            };
+            let ts: str = try {
+                std.bytes.to_str(to.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, to.display_safe()),
+            };
+            try {
+                provide { std.sys.FsSys } { std.sys.FsSys.link(fs, ts)?; () }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, ts),
+            }
+        } else {
+            try {
+                provide { std.os.Libc } { std.os.link_bytes(from.view_of(), to.view_of())? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, to.display_safe()),
+            }
         }
     }
     fn symlink(target: str, link: str) fails { std.sys.IoError } {
@@ -944,13 +1146,27 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         }
     }
     fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError } {
-        try {
-            provide { std.os.Libc } { std.os.mkdir_bytes(path.view_of(), mode)? }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+        if std.os.target() is .Horizon {
+            let sp: str = try {
+                std.bytes.to_str(path.view_of())?
+            } catch {
+                std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, path.display_safe()),
+            };
+            try {
+                provide { std.sys.FsSys } { std.sys.FsSys.mkdir(sp, mode)?; () }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, sp),
+            }
+        } else {
+            try {
+                provide { std.os.Libc } { std.os.mkdir_bytes(path.view_of(), mode)? }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, path.display_safe()),
+            }
         }
     }
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        if std.os.target() is .Horizon { return };
         let tok = fs_enter_blocking();
         defer std.rt.exit_blocking(tok);
         try {
@@ -960,6 +1176,7 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         }
     }
     fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } {
+        if std.os.target() is .Horizon { fail std.sys.io_of(std.os.ENOSYS, path.display_safe()) };
         let tok = fs_enter_blocking();
         defer std.rt.exit_blocking(tok);
         try {
@@ -969,6 +1186,7 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         }
     }
     fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } {
+        if std.os.target() is .Horizon { fail std.sys.io_of(std.os.ENOSYS, "") };
         try {
             provide { std.os.Libc } { mmap_ro_fd_range(fd.borrow(), std.Option<u64>.None)? }
         } catch {
@@ -976,6 +1194,7 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         }
     }
     fn mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } {
+        if std.os.target() is .Horizon { fail std.sys.io_of(std.os.ENOSYS, "") };
         provide { std.os.Libc } { fs_mmap_shm_ro_fd(fd)? }
     }
     fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
@@ -992,6 +1211,7 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         }
     }
     fn exchange(from: str, to: str) fails { std.sys.IoError } {
+        if std.os.target() is .Horizon { fail std.sys.io_of(std.os.ENOTSUP, from) };
         try {
             provide { std.os.Libc } { std.os.exchange(from, to)? }
         } catch {
@@ -1005,18 +1225,22 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         system_set_times_path(path, atime, mtime, false)?
     }
     fn set_times_fd(fd: std.os.Fd, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } {
-        let raw: i32 = fd.borrow().raw_fd();
-        try {
-            if std.os.target() is .Windows {
-                std.rt.win_set_times_fd(raw, atime, mtime)?
-            } else if (std.os.target() is .Linux) && (atime is std.sys.FileTime.Omit) && (mtime is std.sys.FileTime.Omit) {
-                // Linux futimens(2) returns 0 for two UTIME_OMIT slots without checking closed fds.
-                let _ = provide { std.os.Libc } { fd.borrow().fstat()? };
-            } else {
-                provide { std.os.Libc } { std.os.futimens(raw, file_times_os(atime, mtime))? }
+        if std.os.target() is .Horizon {
+            fail std.sys.io_of(std.os.ENOSYS, "")
+        } else {
+            let raw: i32 = fd.borrow().raw_fd();
+            try {
+                if std.os.target() is .Windows {
+                    std.rt.win_set_times_fd(raw, atime, mtime)?
+                } else if (std.os.target() is .Linux) && (atime is std.sys.FileTime.Omit) && (mtime is std.sys.FileTime.Omit) {
+                    // Linux futimens(2) returns 0 for two UTIME_OMIT slots without checking closed fds.
+                    let _ = provide { std.os.Libc } { fd.borrow().fstat()? };
+                } else {
+                    provide { std.os.Libc } { std.os.futimens(raw, file_times_os(atime, mtime))? }
+                }
+            } catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, ""),
             }
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, ""),
         }
     }
 }
