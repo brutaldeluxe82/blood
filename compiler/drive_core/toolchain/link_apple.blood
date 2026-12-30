@@ -416,7 +416,8 @@ priv fn link_static_archive_unsupported(plan: view LinkPlan, inputs: LinkInputs)
     let target = plan.target
     let is_apple = target.obj_format() is compiler.ObjFormat.MachO
     let is_linux = link_is_linux_elf(target)
-    if !is_apple && !is_linux {
+    let is_horizon = target.is_horizon()
+    if !is_apple && !is_linux && !is_horizon {
         return Option<str>.Some("static archives are supported for arm64 Apple and Linux ELF targets only; target '${target.triple()}' has no static archive writer")
     }
     if is_apple && !link_is_apple_arm64(target) {
@@ -582,7 +583,7 @@ priv fn apple_macho_platform(os: compiler.TargetOsKind) -> Option<u32> {
         .WatchOsSimulator => .Some(9)
         .VisionOs => .Some(11)
         .VisionOsSimulator => .Some(12)
-        .Linux | .Windows | .Wasi | .Unknown | .Android => .None
+        .Linux | .Windows | .Wasi | .Unknown | .Android | .Horizon => .None
     }
 }
 

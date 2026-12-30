@@ -1,4 +1,4 @@
-/// Tests for `target_profile.blood`: all 18 `TARGET_PROFILES` rows and their pinned answers, the
+/// Tests for `target_profile.blood`: all 19 `TARGET_PROFILES` rows and their pinned answers, the
 /// ten Apple arm64 destinations' SDK/triple/floor facts, unified triple parsing (versioned and unversioned Apple
 /// spellings), `CAbi`, `ObjFormat`, `BlameSection`, `ErrnoKind`, artifact extensions, and
 /// `bind.Pack` roundtrip.
@@ -14,9 +14,9 @@ priv fn tp_pack_roundtrip(p: TargetProfile) -> TargetProfile fails { std.Malform
     out
 }
 
-test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
-    assert TARGET_PROFILES.len == 18
-    for i in 0..18 {
+test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
+    assert TARGET_PROFILES.len == 19
+    for i in 0..19 {
         let p = TARGET_PROFILES[i]
         assert target_profile(p.target) == p
         assert target_from_name_or_triple(p.spelling()) == .Some(TargetSpec.from_llvm(p.target))
@@ -36,7 +36,7 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert p.spelling().len > 0u64
         assert p.triple().len > 0u64
         assert tp_pack_roundtrip(p)? == p
-        for j in (i + 1)..18 {
+        for j in (i + 1)..19 {
             let q = TARGET_PROFILES[j]
             assert p.target != q.target
             assert p.spelling() != q.spelling()
@@ -116,6 +116,23 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Size) == 64u64
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Nfds) == 32u64
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Off) == 64u64
+
+    // Horizon ARM64 (Newlib/libnx, standard AAPCS64, ELF, NRO artifact extension)
+    let ho = target_profile(LlvmTarget.Aarch64Horizon)
+    assert ho.arch == TargetArch.Aarch64 && ho.os == TargetOsKind.Horizon && ho.ptr_width == PtrWidth.B64
+    assert ho.c_abi == CAbi.Aapcs64 && ho.c_narrow_int_ext == CNarrowIntExt.None && ho.c_bool_ext == CBoolExt.None
+    assert ho.obj_format == ObjFormat.Elf && ho.uses_comdat() && ho.endian == Endian.Little
+    assert ho.errno == ErrnoKind.NewlibErrno && ho.errno_fn_name() == "__errno"
+    assert ho.exe_ext() == ".nro" && ho.dylib_ext() == ".nro" && ho.test_bin_ext() == ".nro"
+    assert ho.os_tag() == 4u8 && !ho.is_darwin() && !ho.is_apple_app() && !ho.is_apple_arm64()
+    assert !ho.is_windows() && !ho.is_wasm() && !ho.is_freestanding()
+    assert target_is_arm64(LlvmTarget.Aarch64Horizon)
+    assert ho.blame_section == BlameSection.DotBloodBlame && ho.blame_section_name() == ".blood_blame"
+    assert shard_layout(LlvmTarget.Aarch64Horizon) == LAYOUT_ELF_ARM64
+    assert c_target_int_bits(LlvmTarget.Aarch64Horizon, CTargetIntKind.Long) == 64u64
+    assert c_target_int_bits(LlvmTarget.Aarch64Horizon, CTargetIntKind.Size) == 64u64
+    assert c_target_int_bits(LlvmTarget.Aarch64Horizon, CTargetIntKind.Nfds) == 32u64
+    assert c_target_int_bits(LlvmTarget.Aarch64Horizon, CTargetIntKind.Off) == 64u64
 }
 
 priv const LAYOUT_APPLE_ARM64: str = "e-m:o-i64:64-i128:128-n32:64-S128"
@@ -124,7 +141,7 @@ priv const LAYOUT_WASM32: str = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n
 
 /// Every target's OS tag, default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
 /// and data layout, spelled out so no derived rule can move one silently.
-priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 18] = [
+priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 19] = [
     (.Aarch64MacOs, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.X86_64MacOs, 1, .Darwin, false, false, 64, 64, "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
     (.X86_64Linux, 0, .Gnu, false, false, 64, 64, "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
@@ -143,6 +160,7 @@ priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64,
     (.Aarch64Watchos, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64WatchosSimulator, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64Android, 0, .Android, false, false, 64, 64, LAYOUT_ELF_ARM64),
+    (.Aarch64Horizon, 4, .Horizon, false, false, 64, 64, LAYOUT_ELF_ARM64),
 ]
 
 @budget(max_heap_allocs: 0)
@@ -177,7 +195,7 @@ test "is_windows reads only the OS and is_coff only the object format" {
 }
 
 test "each OS accepts its default C environment and no other, except musl on Linux" {
-    let envs: [ParsedEnv; 6] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android]
+    let envs: [ParsedEnv; 7] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android, .Horizon]
     for p in TARGET_PROFILES {
         for env in envs {
             let musl_linux = p.os is .Linux && env is .Musl
@@ -355,6 +373,10 @@ test "unified target_from_triple accepts versioned and unversioned Apple app tri
     assert target_from_triple("arm64-pc-windows-msvc") == Option.Some(LlvmTarget.Aarch64Windows)
     assert target_from_triple("x86_64-windows-msvc") == Option.Some(LlvmTarget.X86_64Windows)
     assert target_from_triple("wasm32-wasip2") == Option.Some(LlvmTarget.Wasm32Wasi)
+    assert target_from_triple("aarch64-unknown-horizon") == Option.Some(LlvmTarget.Aarch64Horizon)
+    assert target_from_name_or_triple("horizon-arm64") == Option.Some(TargetSpec.Horizon)
+    assert TargetSpec.Horizon.triple() == "aarch64-unknown-horizon"
+    assert TargetSpec.Horizon.default_cpu_flag() is Option.None
 
     assert target_from_triple("arm64-apple-ios") == Option.Some(LlvmTarget.Aarch64Ios)
     assert target_from_triple("arm64-apple-ios17.4") == .Some(.Aarch64Ios)
@@ -420,6 +442,7 @@ test "unified target_from_triple accepts versioned and unversioned Apple app tri
         "aarch64-linux-android0", "aarch64-linux-android21", "aarch64-linux-android27",
         "aarch64-linux-android28.1", "aarch64-linux-android.", "aarch64-linux-android99999999999999",
         "aarch64-linux-androidabc", "x86_64-linux-android28", "wasm32-linux-android28",
+        "horizon-arm64", "aarch64-unknown-horizon-foo", "x86_64-unknown-horizon",
     ] {
         assert target_from_triple(bad) is Option.None
     }

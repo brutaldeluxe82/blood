@@ -407,6 +407,19 @@ pub fn target_setjmp_abi(t: LlvmTarget) -> TargetSetjmpAbi {
             jmp_buf_bytes: 192,
             jmp_buf_align: 8,
         }
+        // Newlib arm64 `jmp_buf` is 176 bytes and exports `setjmp`/`longjmp`, not the
+        // `_setjmp`/`_longjmp` aliases glibc and Darwin expose.
+        LlvmTarget.Aarch64Horizon => TargetSetjmpAbi {
+            setjmp_sym: "setjmp",
+            longjmp_sym: "longjmp",
+            setjmp_decl: "declare i32 @setjmp(ptr) returns_twice nounwind",
+            longjmp_decl: "declare void @longjmp(ptr, i32) noreturn nounwind",
+            frame_intrinsic_sym: Option<str>.None,
+            frame_intrinsic_decl: Option<str>.None,
+            frame_call_ir: Option<str>.None,
+            jmp_buf_bytes: 176,
+            jmp_buf_align: 8,
+        }
         // Exhaustive over `LlvmTarget` so a new target cannot silently inherit 256 B.
         LlvmTarget.Aarch64Linux
         | LlvmTarget.X86_64Linux

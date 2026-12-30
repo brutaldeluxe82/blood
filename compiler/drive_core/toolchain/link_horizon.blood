@@ -1,0 +1,83 @@
+/// Horizon OS executable link and NRO packaging through devkitA64/libnx. Blood emits Clang
+/// AArch64 ELF objects for `aarch64-unknown-horizon`; this seam supplies libnx CRT/newlib,
+/// deko3d and libm, and packages the linked static PIE ELF as a homebrew NRO.
+namespace blood.drive_core;
+
+/// Link `plan`'s objects with devkitA64 GCC + libnx switch.specs, package with nacptool and
+/// elf2nro, and publish the resulting NRO. Horizon executables own `main` in Blood; no C boot
+/// object is required.
+pub fn link_horizon_nro(
+    plan: LinkPlan, inputs: LinkInputs, scratch: LinkScratch, started_ns: u64,
+) -> LinkReceipt needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
+    if !(plan.kind is LinkKind.Executable) {
+        fail LinkFault.Cc {
+            at: "link ${plan.out_path}",
+            exit: 1u32,
+            stderr: "Horizon target links executables only; use --emit staticlib for an archive",
+        }
+    }
+    let devkit_raw = env_text("DEVKITPRO")
+    let root = if devkit_raw.trim() == "" { "/opt/devkitpro" } else { devkit_raw.trim().clone() }
+    let libnx = "$root/libnx"
+    let tools = "$root/tools/bin"
+    let gcc = "$root/devkitA64/bin/aarch64-none-elf-gcc"
+    write_rsp_exclusive(scratch.rsp, link_rsp_text(plan, inputs))?
+    let work_dir = match scratch.scratch_dir {
+        .Some(d) => d.clone()
+        .None => path_parent_dir(scratch.tmp.clone())
+    }
+    let elf = path_join_sep(work_dir.clone(), "blood.elf")
+    let nacp = path_join_sep(work_dir.clone(), "blood.nacp")
+    let cmd = std.sys.command(gcc)
+    let env: Vec<str> = []
+    for e in cc_scrubbed_env() {
+        if !e.starts_with("DEVKITPRO=") { env.push(e.clone()) }
+    }
+    env.push("DEVKITPRO=$root")
+    cmd.env = Option.Some(env)
+    std.sys.arg(mut cmd, "-specs=$libnx/switch.specs")
+    std.sys.arg(mut cmd, "-march=armv8-a+crc+crypto")
+    std.sys.arg(mut cmd, "-mtune=cortex-a57")
+    std.sys.arg(mut cmd, "-mtp=soft")
+    std.sys.arg(mut cmd, "-fPIE")
+    std.sys.arg(mut cmd, "@${scratch.rsp}")
+    std.sys.arg(mut cmd, "-L$libnx/lib")
+    std.sys.arg(mut cmd, "-ldeko3dd")
+    std.sys.arg(mut cmd, "-lm")
+    std.sys.arg(mut cmd, "-lnx")
+    for a in link_plan_args(inputs.clone()) { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, elf.clone())
+    link_run_tool(cmd, "link ${plan.out_path}", Option<Target>.None)?
+    let nacp_cmd = std.sys.command("$tools/nacptool")
+    std.sys.arg(mut nacp_cmd, "--create")
+    std.sys.arg(mut nacp_cmd, "Blood Horizon")
+    std.sys.arg(mut nacp_cmd, "Blood")
+    std.sys.arg(mut nacp_cmd, "1.0.0")
+    std.sys.arg(mut nacp_cmd, nacp.clone())
+    link_run_tool(nacp_cmd, "package ${plan.out_path}", Option<Target>.None)?
+    let nro_cmd = std.sys.command("$tools/elf2nro")
+    std.sys.arg(mut nro_cmd, elf)
+    std.sys.arg(mut nro_cmd, scratch.tmp.clone())
+    std.sys.arg(mut nro_cmd, "--icon=$libnx/default_icon.jpg")
+    std.sys.arg(mut nro_cmd, "--nacp=$nacp")
+    let romfs = env_text("BLOOD_HORIZON_ROMFS").trim()
+    if romfs != "" {
+        std.sys.arg(mut nro_cmd, "--romfsdir=${romfs}")
+    };
+    link_run_tool(nro_cmd, "package ${plan.out_path}", Option<Target>.None)?
+    link_publish(plan, LinkScratch {
+        rsp: scratch.rsp.clone(),
+        tmp: scratch.tmp.clone(),
+        state: scratch.state.clone(),
+        ver: scratch.ver.clone(),
+        pe_stage: Option<WindowsPeStage>.None,
+        dsym_stage: Option<str>.None,
+        scratch_dir: scratch.scratch_dir.clone(),
+    })?
+    LinkReceipt {
+        bin_path: plan.out_path.clone(),
+        objects: plan.objects.len() + inputs.native_objs.len(),
+        link_ms: (std.rt.monotonic_ns() - started_ns) / 1000000,
+    }
+}

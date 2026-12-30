@@ -3,7 +3,7 @@
 /// `member_refusal_causes`, and `blood.link.target_dead_stub_unit`.
 namespace blood.query;
 
-priv const PRUNE_STD_OS: str = "namespace std;\n@derive(Copy) pub enum std.os.Os { Linux, MacOs, Windows, Wasm }\npub fn std.os.target() -> std.os.Os = @intrinsic(\"target_os_enum\")\npub fn std.os.target_os() -> u8 = @intrinsic(\"target_os\")\n"
+priv const PRUNE_STD_OS: str = "namespace std;\n@derive(Copy) pub enum std.os.Os { Linux, MacOs, Windows, Wasm, Horizon }\npub fn std.os.target() -> std.os.Os = @intrinsic(\"target_os_enum\")\npub fn std.os.target_os() -> u8 = @intrinsic(\"target_os\")\n"
 
 priv fn prune_app_src(lin_val: u64, win_val: u64) -> str {
     "namespace app;\nstruct WinErr { code: u64 }\nstruct WinBodyOnly { pad: u64 }\nfn win_deep(x: u64) -> u64 { let b = WinBodyOnly { pad: x }; b.pad + 7 }\nfn win_entry(x: u64) -> u64 { win_deep(x) + $win_val }\n@inline fn win_leaf(x: u64) -> u64 { x + 1 }\n@cold fn win_fallible(x: u64) -> u64 fails { WinErr } requires x > 0 {\n    if x == 99 { fail WinErr { code: win_deep(x) } }\n    win_deep(x)\n}\nfn lin_deep(x: u64) -> u64 { x + 3 }\nfn lin_entry(x: u64) -> u64 { lin_deep(x) + $lin_val }\nfn mac_or_win(x: u64) -> u64 { win_deep(x) + 1 }\nfn promoted(x: u64) -> u64 { x + 11 }\nfn live_promoter(x: u64) -> u64 { promoted(x) }\npub fn main() -> u8 {\n    let t = std.os.target()\n    let a = if t is .Windows {\n        let f = try { win_fallible(2)? } catch { WinErr { code } => code }\n        win_entry(1) + f + mac_or_win(3) + promoted(4) + win_leaf(6)\n    } else if t is .MacOs {\n        mac_or_win(5)\n    } else if t is .Linux {\n        lin_entry(1)\n    } else {\n        0\n    }\n    if a + live_promoter(1) > 0 { 0u8 } else { 1u8 }\n}\n"
@@ -42,6 +42,7 @@ test "target prune: masks, recorder retry reset, and frontier follow_calls filte
     assert close_target_mask(CloseTarget { triple: "aarch64-apple-darwin" }) == 2u8
     assert close_target_mask(CloseTarget { triple: "x86_64-pc-windows-msvc" }) == 4u8
     assert close_target_mask(CloseTarget { triple: "wasm32-wasip2" }) == 8u8
+    assert close_target_mask(CloseTarget { triple: "aarch64-unknown-horizon" }) == 16u8
     assert close_target_mask(CloseTarget { triple: "" }) == 255u8
     assert close_target_mask(CloseTarget { triple: "unknown-vendor-os" }) == 255u8
     assert call_live_on(4u8, 4u8) && !call_live_on(4u8, 1u8)
@@ -461,7 +462,7 @@ test "gate_promoted" { assert helper(1) == 7 && win() == 7 }
                 if c.key.id == hook_id { hook_mask = c.target_mask }
                 if c.key.id == non_posix_id { np_mask = c.target_mask }
             }
-            assert np_mask == 12u8 && hook_mask == 255u8
+            assert np_mask == 28u8 && hook_mask == 255u8
             let ready_main = cs.selected_link(p_main)?
             assert prune_has_live(ready_main, hook_id) && prune_has_live(ready_main, leaf_id)
             let prog_main = cs.closed(p_main)?

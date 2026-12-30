@@ -28,6 +28,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
+| `horizon-arm64` | `aarch64-unknown-horizon` | `exe`, `staticlib`, `ir` | Cross-compile native Nintendo Switch NRO via devkitA64/libnx (`DEVKITPRO`) |
 
 ## Other accepted spellings
 
@@ -38,10 +39,11 @@ The compiler reads every target from `TARGET_PROFILES` in
 
 ## Notes
 
-- `staticlib` works only for arm64 Apple and Linux ELF (glibc/musl) targets.
+- `staticlib` works only for arm64 Apple, Linux ELF (glibc/musl), and Horizon ELF targets.
 - Linux glibc cross-builds: if Clang lacks a sysroot, set `BLOOD_CC` to a wrapper named `clang` or `<triple>-clang` (no `.sh` suffix) passing `--target=<triple> --sysroot=<dir>` (optional `-B<gcc-dir>`).
 - Linux musl isolates `c_sources` via `-nostdlibinc -isystem` (`musl-dev`, native musl, or `BLOOD_MUSL_SYSROOT`); `--emit ir` is host-free.
 - Apple app targets (iOS, Mac Catalyst, tvOS, visionOS, watchOS) emit only `staticlib` and `ir`.
+- Horizon (`horizon-arm64`) uses Clang for AArch64 object codegen and devkitA64 GCC/newlib with libnx (`switch.specs`), deko3d, and libm for CRT, linking, and NRO packaging. Set `DEVKITPRO` (default `/opt/devkitpro`) with devkitA64, libnx, `nacptool`, and `elf2nro` installed; executables are packaged with the default libnx icon. Set `BLOOD_HORIZON_ROMFS=<dir>` to embed a RomFS directory in the NRO (`elf2nro --romfsdir`); mount it at runtime with libnx `romfsMountSelf("romfs")` and read `romfs:/...` through newlib.
 - `dylib` (`--emit dylib`) is a hot-reload image paired with a native `--export-rt` host built by the same Blood version.
 - WebAssembly links (`exe`, `cdylib`; not `ir`) need `wasm32` Clang and `wasm-ld`; on macOS, `brew install llvm lld` or set `BLOOD_CC`/`BLOOD_WASM_LD`.
 - See [`guide/ffi.md`](guide/ffi.md) for C library, Apple SDK and WebAssembly details, and [`windows-bootstrap.md`](windows-bootstrap.md) for Windows builds.

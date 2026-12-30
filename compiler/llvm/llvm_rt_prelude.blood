@@ -466,7 +466,11 @@ priv fn push_trap_handler_head(mut out: str, decl_link: str, fn_link: str, sig: 
         ensure_rt_decl(mut out, "@snprintf", RT_DECL_SNPRINTF)
     }
     let is_lib = mode is TrapBodyMode.Library
-    let lj = if is_lib { longjmp_sym_for(mut out, target) } else { "@_longjmp" }
+    let lj = if is_lib || target is LlvmTarget.Aarch64Horizon {
+        longjmp_sym_for(mut out, target)
+    } else {
+        "@_longjmp"
+    }
     if is_lib { ensure_in_trap_global(mut out) }
     if target_is_wasm(target) { ensure_wasm_latch_runtime(mut out, decl_link) }
     out.push("define ${fn_link}void ${sig} cold noreturn noinline #0 {\nentry:\n")

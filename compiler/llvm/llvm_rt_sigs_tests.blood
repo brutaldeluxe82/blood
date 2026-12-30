@@ -91,6 +91,14 @@ test "attribute set #0 keeps non-leaf frame pointers and writes unwind tables on
     assert sj_arm.setjmp_decl == "declare i32 @_setjmpex(ptr, ptr) returns_twice nounwind"
     assert sj_arm.frame_call_ir == Option<str>.Some("call ptr @llvm.sponentry.p0()")
     assert sj_arm.frame_intrinsic_decl == Option<str>.Some(DECL_SPONENTRY)
+    let sj_horizon = target_setjmp_abi(LlvmTarget.Aarch64Horizon)
+    assert sj_horizon.setjmp_sym == "setjmp"
+    assert sj_horizon.longjmp_sym == "longjmp"
+    assert sj_horizon.jmp_buf_bytes == 176
+    assert sj_horizon.jmp_buf_align == 8
+    assert sj_horizon.setjmp_decl == "declare i32 @setjmp(ptr) returns_twice nounwind"
+    assert sj_horizon.longjmp_decl == "declare void @longjmp(ptr, i32) noreturn nounwind"
+    assert sj_horizon.frame_call_ir is Option.None
     let sj_unix = target_setjmp_abi(LlvmTarget.X86_64Linux)
     assert sj_unix.setjmp_sym == "_setjmp"
     assert sj_unix.longjmp_sym == "_longjmp"
@@ -333,6 +341,7 @@ test "unit_stack_probe_attrs covers every LlvmTarget and lowers to real probes i
         LlvmTarget.Aarch64TvosSimulator, LlvmTarget.Aarch64Xros,
         LlvmTarget.Aarch64XrosSimulator, LlvmTarget.Aarch64Watchos,
         LlvmTarget.Aarch64WatchosSimulator, LlvmTarget.Aarch64Android,
+        LlvmTarget.Aarch64Horizon,
     ]
     let want_warn = "\"warn-stack-size\"=\"${MAX_STACK_FRAME_BYTES}\""
     assert want_warn == "\"warn-stack-size\"=\"16777216\""
@@ -1299,8 +1308,8 @@ priv fn has_emit_row_text(rows: Vec<EmitRow>, key: str, want: str) -> bool {
     } else { false }
 }
 
-test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 18 targets" {
-    assert TARGET_PROFILES.len == 18u64
+test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 19 targets" {
+    assert TARGET_PROFILES.len == 19u64
     let common_c: Vec<str> = ["printf", "fflush", "_exit", "malloc", "free", "memcmp", "strcmp", "strtoll", "strtoull", "strtod"]
     let posix_c: Vec<str> = ["dprintf", "dup2", "posix_memalign"]
     let rebuilt: Vec<EmitRow> = Vec.with_capacity(23u64)

@@ -270,6 +270,7 @@ pub fn lto_default_eligible(target: Target) -> bool {
 /// stays `Off`. The compile flags and the link flags read this one answer, so a build can never
 /// mix bitcode with a linker told not to read it.
 pub fn lto_mode_for(opt_in: str, opt_out: str, purpose: EmitPurpose, kind: LinkKind, target: Target) -> LtoMode {
+    if target.is_horizon() { return LtoMode.Off }
     if env_switch_on(opt_out) { return LtoMode.Off }
     if std.text.trim(opt_in) != "" { return lto_mode_from(opt_in, opt_out) }
     if purpose is EmitPurpose.Release && kind is LinkKind.CDylib && lto_default_eligible(target) { return LtoMode.Thin }

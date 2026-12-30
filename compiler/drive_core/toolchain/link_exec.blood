@@ -835,6 +835,9 @@ priv fn link_objects_staged(
             stderr: "refused unsafe link $bad: must be a plain name and not a reserved linker option",
         }
     }
+    if plan.target.is_horizon() {
+        return link_horizon_nro(plan, inputs, scratch, started_ns)?
+    }
     let target = plan.target
     let fmt = target.obj_format()
     let wasm = fmt is compiler.ObjFormat.Wasm

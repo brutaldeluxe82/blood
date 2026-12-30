@@ -1,5 +1,5 @@
 /// Tests for `target.blood`: projection parity with `compiler/codegen/target_profile.blood` across
-/// all eighteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
+/// all nineteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
 /// round-trips, negative parsing refusals, and platform-specific manifest native inputs.
 namespace blood.drive_core;
 
@@ -74,6 +74,7 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
             triple: "arm64-apple-watchos10.4-simulator",
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
+        TargetSpecCase { target: HORIZON_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Horizon, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Horizon, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Horizon, short: "horizon-arm64", triple: "aarch64-unknown-horizon" },
     ]
 }
 
@@ -318,6 +319,12 @@ test "parse takes LLVM triples with any vendor spelling, version suffix and unve
     assert Target.parse("wasm32-wasip1")? == WASM32_WASI
     assert Target.parse("wasm32-wasip2")? == WASM32_WASI
     assert Target.parse("wasm32-unknown-wasi")? == WASM32_WASI
+
+    assert Target.parse("horizon-arm64")? == HORIZON_ARM64
+    assert Target.parse("aarch64-unknown-horizon")? == HORIZON_ARM64
+    assert HORIZON_ARM64.triple() == "aarch64-unknown-horizon"
+    assert HORIZON_ARM64.is_horizon() && HORIZON_ARM64.is_elf()
+    assert !HORIZON_ARM64.is_apple() && !HORIZON_ARM64.is_windows() && !HORIZON_ARM64.is_wasm() && !HORIZON_ARM64.is_musl()
 }
 
 /// A Linux distribution's `clang -dumpmachine` names its own vendor (Fedora/RHEL `redhat`, Alpine
@@ -469,7 +476,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-one canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -481,7 +488,7 @@ test "all twenty canonical targets differ in equality, ordering, hash, Show, tri
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 20
+    assert all.len() == 21
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti
@@ -580,7 +587,7 @@ test "refuses x86_64 and wasm32 Apple app device, simulator and Catalyst triples
     }
 }
 
-test "cartesian arch-vendor-os-env matrix accepts only aliases of the twenty canonical targets" {
+test "cartesian arch-vendor-os-env matrix accepts only aliases of the twenty-one canonical targets" {
     let arches: [str; 3] = ["aarch64", "x86_64", "wasm32"]
     let vendors: [str; 3] = ["apple", "pc", "unknown"]
     let oses: [str; 9] = ["darwin", "linux", "windows", "wasi", "unknown", "ios", "tvos", "xros", "watchos"]

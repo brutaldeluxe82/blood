@@ -337,7 +337,7 @@ pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_heade
         let archive_shown = if target != "" { target.clone() } else { blood.drive_core.host_target_triple() }
         match parsed_opt {
             .Some(at) => {
-                if blood.drive_core.link_is_linux_elf(at) {
+                if blood.drive_core.link_is_linux_elf(at) || at.is_horizon() {
                     return .None
                 }
                 if !blood.drive_core.link_is_apple(at) {

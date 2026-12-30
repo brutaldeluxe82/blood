@@ -379,6 +379,18 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     } else if target is LlvmTarget.Wasm32Wasi {
         // Define write before the stderr helper would declare it as an external.
         push_wasi_stdio(mut out)
+    } else if target is LlvmTarget.Aarch64Horizon {
+        push_c_decls(
+            mut decls,
+            [
+                "printf", "dprintf", "fflush", "_exit", "malloc", "free",
+                "dup2", "snprintf", "longjmp", "getenv", "write", "raise",
+                target_errno_fn(target),
+            ],
+            target,
+        )
+        decls.push(c_decl("memalign", "declare ptr @memalign(i64, i64) nounwind"))
+        decls.push(external_global_row("@environ", "@environ = external global ptr"))
     } else {
         push_c_decls(
             mut decls,
@@ -475,6 +487,11 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
         write_cdylib_run_job(mut out, link, target, pal, rt.apple_objc)
     } else {
         out.push("define ${link}void @blood_rt_run_job(i64 %code, i64 %env) #0 {\nentry:\n  %fp = inttoptr i64 %code to ptr\n  %ep = inttoptr i64 %env to ptr\n  %wmp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %wm = load i64, ptr %wmp, align 8\n  %r = call fastcc i8 %fp(ptr %ep)\n  %dp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_drops)\n  %dh = load ptr, ptr %dp, align $pal\n  %has = icmp ne ptr %dh, null\n  br i1 %has, label %restore, label %fast\nrestore:\n  call void @__blood_arena_restore(i64 %wm)\n  ret void\nfast:\n  store i64 %wm, ptr %wmp, align 8\n  ret void\n}\n\n")
+    }
+    if target is LlvmTarget.Aarch64Horizon {
+        // newlib exposes memalign/aligned_alloc but not POSIX posix_memalign. The compiler's
+        // arena and aligned-cell emitters call posix_memalign, so provide it in the runtime unit.
+        out.push("define ${link}i32 @posix_memalign(ptr %out, i64 %align, i64 %size) nounwind #0 {\nentry:\n  %zero = icmp eq i64 %align, 0\n  %small = icmp ult i64 %align, 8\n  %bad0 = or i1 %zero, %small\n  %m1 = sub i64 %align, 1\n  %notpow = and i64 %align, %m1\n  %badp = icmp ne i64 %notpow, 0\n  %bad = or i1 %bad0, %badp\n  br i1 %bad, label %einval, label %alloc\neinval:\n  store ptr null, ptr %out, align 8\n  ret i32 22\nalloc:\n  %p = call ptr @memalign(i64 %align, i64 %size)\n  %fail = icmp eq ptr %p, null\n  br i1 %fail, label %enomem, label %ok\nenomem:\n  store ptr null, ptr %out, align 8\n  ret i32 12\nok:\n  store ptr %p, ptr %out, align 8\n  ret i32 0\n}\n\n")
     }
     push_crash_unwind_runtime(mut out, link, target, firewall, mode, image)
     if target is LlvmTarget.Wasm32Wasi {

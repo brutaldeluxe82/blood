@@ -529,6 +529,13 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
                         emit_ir1(mut out, fe, "  %pkp_~n = inttoptr i64 ~0 to ptr\n  call void @WakeByAddressAll(ptr %pkp_~n)\n", n, a)
                     }
                 }
+            } else if c.target is LlvmTarget.Aarch64Horizon {
+                // libnx has no futex syscall. Park waits poll after a short sleep; wake is a no-op
+                // because every waiter rechecks its word after the sleep slice.
+                if park_op is ParkOp.Wait {
+                    push_c_decls(mut fe.traps.sites, ["svcSleepThread"], c.target)
+                    out.push("  call void @svcSleepThread(i64 1000000)\n")
+                }
             } else {
                 push_c_decls(mut fe.traps.sites, ["syscall"], c.target)
                 let nr = if c.target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android { "98" } else { "202" }

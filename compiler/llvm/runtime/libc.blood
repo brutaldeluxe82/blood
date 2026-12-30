@@ -44,6 +44,14 @@ pub fn target_c_symbol_alias(t: LlvmTarget, symbol: str) -> Option<str> {
     if t is LlvmTarget.Aarch64Android && symbol == "__errno_location" {
         return Option.Some("__errno")
     }
+    if t is LlvmTarget.Aarch64Horizon {
+        return match symbol {
+            "__errno_location" => Option.Some("__errno"),
+            "_setjmp" => Option.Some("setjmp"),
+            "_longjmp" => Option.Some("longjmp"),
+            _ => Option.None,
+        }
+    }
     if t is .X86_64MacOs {
         return match symbol {
             "stat" => .Some("stat$$INODE64")
@@ -65,9 +73,21 @@ pub fn target_lacks_c_symbol(t: LlvmTarget, symbol: str) -> bool {
         is_linux_only(symbol)
     } else if target_is_windows(t) || target_is_wasm(t) {
         is_darwin_only(symbol) || is_linux_only(symbol)
+    } else if t is LlvmTarget.Aarch64Horizon {
+        is_darwin_only(symbol) || is_linux_only(symbol) || is_horizon_missing(symbol)
     } else {
         is_darwin_only(symbol)
     }
+}
+
+/// C entry points newlib/libnx on Horizon OS do not provide. A declaration reaching one becomes
+/// a trap stub instead of an unresolved link error. `posix_memalign` is defined by the Horizon
+/// runtime unit on top of newlib `memalign`, so it stays a normal resolved call.
+pub fn is_horizon_missing(symbol: str) -> bool {
+    symbol == "mmap" || symbol == "munmap" || symbol == "mprotect" || symbol == "madvise"
+        || symbol == "dlsym" || symbol == "dlerror"
+        || symbol == "getppid" || symbol == "sigaltstack" || symbol == "sigaction"
+        || symbol == "sigprocmask" || symbol == "syscall"
 }
 
 /// Darwin's own entry points (XNU/libSystem and Objective-C runtime). The emitter stubs each of

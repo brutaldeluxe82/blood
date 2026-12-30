@@ -56,7 +56,8 @@ priv fn entry_test_done_open_flags(target: LlvmTarget) -> Option<i32> {
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .X86_64))
         .Aarch64Linux | .Aarch64Android =>
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .Aarch64))
-        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi => .None
+        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi
+        | .Aarch64Horizon => .None
     }
 }
 
@@ -1004,6 +1005,11 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
     let out: str = "define i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\nentry:\n"
     let frame_bytes: u64 = 0u64
     let frame_align: u64 = 16u64
+    if target is LlvmTarget.Aarch64Horizon {
+        // devkitA64/newlib keeps its TLS pointer at tpidrro_el0+504; Blood's ELF TLS accesses
+        // read tpidr_el0, which Horizon leaves for userland.
+        out.push("  call void asm sideeffect \"mrs x0, tpidrro_el0\\0A\\09ldr x0, [x0, #504]\\0A\\09msr tpidr_el0, x0\", \"~{x0}\"() nounwind\n")
+    }
     if win {
         fn_frame_charge(mut frame_bytes, mut frame_align, 4u64, 4u64, "program entry")?
         out.push("  %win_sg = alloca i32, align 4\n")
@@ -1028,7 +1034,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
     }
     let has_range = spec.kind is EntryIrKind.TestBatch { .. } && nparams >= 2
     let has_batch = spec.kind is EntryIrKind.TestBatch { .. }
-    let test_done: EntryTestDone = if has_batch && !target_is_wasm(target) { .Emit } else { .Off }
+    let test_done: EntryTestDone = if has_batch && !target_is_wasm(target) && !(target is LlvmTarget.Aarch64Horizon) { .Emit } else { .Off }
     let has_prop: bool = spec.prop_rt is Option.Some
     if has_batch {
         fn_frame_charge(mut frame_bytes, mut frame_align, 1u64, 1u64, "program entry")?
@@ -1255,7 +1261,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
     let out = "source_filename = \"blood\"\n"
     push_target_header(mut out, target, spec.target)
     push_tracked_rt_decls(mut out, spec.rt_decls, meta, target_ptr_width(target))?
-    if spec.kind is .TestBatch && !target_is_wasm(target) {
+    if spec.kind is .TestBatch && !target_is_wasm(target) && !(target is LlvmTarget.Aarch64Horizon) {
         if missing_test_skip_hook_decl(spec.rt_decls, spec.rt_mode, target) is .Some(line) {
             out.push("${line}\n")
         }
@@ -1276,7 +1282,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         let arena_syms: Vec<str> = if spec.arena_pre_adopt { ["mmap", "munmap"] } else { ["munmap"] }
         push_c_decls(mut decls, arena_syms, target)
     }
-    let has_test_done = spec.kind is .TestBatch && !target_is_wasm(target)
+    let has_test_done = spec.kind is .TestBatch && !target_is_wasm(target) && !(target is LlvmTarget.Aarch64Horizon)
     if has_test_done {
         if target_is_windows(target) {
             push_c_decls(mut decls, [
